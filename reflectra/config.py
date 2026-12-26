@@ -30,6 +30,10 @@ FORBIDDEN_PROFILE_KEYS = frozenset({
     "telegram_token", "telegram_chat_id",
     "webhook_url", "authorization", "token", "proxy",
     "url", "file", "output", "wizard", "forget_telegram",
+    "dry_run", "doctor", "self_test", "json", "save_profile", "profile",
+    "resume", "checkpoint", "audit_log", "verify_audit", "compare",
+    "request", "from_har", "from_openapi", "sarif_report", "junit_report",
+    "jsonl_report", "md_report", "blind_url",
 })
 
 

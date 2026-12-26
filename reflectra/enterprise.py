@@ -836,6 +836,7 @@ def run_doctor(payload_file: str) -> Dict[str, Any]:
         tg_status = "valid_format" if cfgmod.is_valid_telegram_token(tg_tok) else "invalid_format"
 
     ok = bool(mods["requests"] and mods["urllib3"] and payload_exists and payload_count > 0)
+    env_proxies = sorted(k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy") if os.environ.get(k))
     return {
         "ok": ok,
         "tool": "Reflectra",
@@ -848,6 +849,7 @@ def run_doctor(payload_file: str) -> Dict[str, Any]:
         "profiles": cfgmod.list_profiles(),
         "telegram_status": tg_status,
         "browser_ready": bool(mods["selenium"] and mods["webdriver_manager"] and chrome_path),
+        "env_proxies_set": env_proxies,
     }
 
 

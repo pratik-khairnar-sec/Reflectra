@@ -210,10 +210,11 @@ class TestReflectraV8(unittest.TestCase):
                     "threads": 3, "rate_limit": 2.0,
                     "cookie": "sid=leak", "header": ["Authorization: Bearer x"],
                     "telegram_token": "tok", "webhook_url": "https://secret", "proxy": "http://127.0.0.1:8080",
+                    "dry_run": True, "doctor": True, "self_test": True, "save_profile": "safe", "resume": True, "json": True,
                 })
                 loaded = cfgmod.load_profile("safe")
                 self.assertEqual(loaded["threads"], 3)
-                for forbidden in ("cookie", "header", "telegram_token", "webhook_url", "proxy"):
+                for forbidden in ("cookie", "header", "telegram_token", "webhook_url", "proxy", "dry_run", "doctor", "self_test", "save_profile", "resume", "json"):
                     self.assertNotIn(forbidden, loaded)
 
     def test_telegram_html_escaping_and_no_cookies(self):

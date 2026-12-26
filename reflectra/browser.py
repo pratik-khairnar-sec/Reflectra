@@ -154,6 +154,11 @@ class DriverPool:
                 except Exception:  # noqa: BLE001
                     pass
             self._all_drivers.clear()
+        while True:
+            try:
+                self._pool.get_nowait()
+            except Empty:
+                break
 
 
 @dataclass
@@ -300,7 +305,21 @@ class BrowserConfirmationEngine:
                     self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
                     return
                 except TimeoutException:
-                    pass
+                    # Only inspect current_url AFTER alert wait expires so active JS alerts are never dismissed.
+                    cur_url = ""
+                    try:
+                        cur_url = str(getattr(driver, "current_url", "") or "")
+                    except Exception:  # noqa: BLE001
+                        cur_url = ""
+                    if cur_url.startswith("chrome-error://"):
+                        with self._lock:
+                            self.stats.total_errors += 1
+                        if self.safety_budget is not None:
+                            self.safety_budget.record_error()
+                        if self.circuit_breaker is not None:
+                            self.circuit_breaker.record_failure(injected_url)
+                        self._record(FindingKind.ERROR, task, injected_url, detail=f"navigation error page ({cur_url})", task_key=task_key)
+                        return
 
             except UnexpectedAlertPresentException:
                 try:

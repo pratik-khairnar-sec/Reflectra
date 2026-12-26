@@ -381,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  payloads: {report['payload_count']} ({report['payload_file']})")
             print(f"  profiles: {report['profiles']}")
             print(f"  telegram: {report['telegram_status']}")
+            if report.get("env_proxies_set"):
+                print(f"  WARNING : proxy env vars active: {report['env_proxies_set']} (may route/break Chrome or HTTP)")
         return 0 if report["ok"] else 1
 
     if getattr(args, "self_test", False):
