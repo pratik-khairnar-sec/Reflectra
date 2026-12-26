@@ -1,10 +1,10 @@
 # Reflectra v8.1.0 — Complete CLI Reference
 
-> Auto-generated directly from `reflectra.cli.build_arg_parser()` (`113` flags/aliases total) — zero manual drift.
+> Auto-generated directly from `reflectra.cli.build_arg_parser()` (`95` options / `114` flags & aliases) — zero manual drift.
 
 | Flag(s) | Default | Choices | Description |
 | :--- | :--- | :--- | :--- |
-| `-h`, `--help` | `'==SUPPRESS=='` | — | show this help message and exit |
+| `-h`, `--help` | — | — | show this help message and exit |
 | `-u`, `--url` | `None` | — | Single target URL to scan |
 | `-f`, `--file`, `-l`, `--list` | `None` | — | File containing one target URL per line (use '-' for stdin) |
 | `-r`, `--request` | `None` | — | Import raw HTTP request file (Burp Suite / OWASP ZAP format) |
@@ -25,7 +25,7 @@
 | `--dedup-params` | `False` | — | Deduplicate URLs sharing the same path and sorted query-param shape |
 | `--audit-js`, `--dom`, `--postmessage` | `False` | — | Passive static JS/HTML audit (DOM sinks, raw-HTML directives, postMessage .origin) |
 | `--probe-encoding` | `False` | — | Benign single-char (<,>,",',/,\) output-encoding matrix on reflected params |
-| `-p`, `--payload` | `reflectra/payloads/xss.txt` | — | Payload file path, or a single literal payload string |
+| `-p`, `--payload` | `'reflectra/payloads/xss.txt'` | — | Payload file path, or a single literal payload string |
 | `-t`, `--threads` | `5` | — | Concurrent browser worker threads |
 | `-b`, `--browsers` | `0` | — | Cap Chrome WebDriver pool size separately from -t (0=match threads) |
 | `--timeout` | `2.0` | — | Seconds to wait for a JS dialog |
@@ -37,7 +37,8 @@
 | `--no-fragment` | `False` | — | Skip URL fragment injection points |
 | `--no-ext` | `False` | — | Skip static asset extensions (.png, .css, .js, .pdf, etc.) |
 | `--params` | `''` | — | Comma-separated known query param names to include on target URLs |
-| `--max-payloads-per-point` | `0` | — | Cap payloads tried per injection point (0 = no cap) |
+| `--max-payloads-per-point` | `0` | — | Cap payloads tried per reflected injection point (0 = no cap) |
+| `--max-fallback-payloads` | `0` | — | Explicit opt-in cap for ambiguous/probe-failed fallback points (0 = full coverage) |
 | `--all-payloads` | `False` | — | Explicitly disable any profile payload cap |
 | `--no-context-filter`, `--no-filter` | `False` | — | Skip phase-1 reflection probing; run full payload list against every point |
 | `--no-sink-probe` | `False` | — | Disable DOM-sink static analysis on non-firing payloads |
@@ -98,5 +99,3 @@
 | `--no-discord` | `False` | — | Disable Discord/webhook notification delivery for this run |
 | `--webhook-kind` | `'slack'` | `slack`, `discord`, `teams` | Webhook payload format |
 | `--wizard` | `False` | — | Launch interactive rounded-box setup wizard |
-
-**Total CLI flags verified:** `113`

@@ -92,10 +92,12 @@ def plan_tasks(
     max_payloads_per_point: int | None,
     skip_unreflected: bool,
     logger: logging.Logger,
+    max_fallback_payloads: int | None = None,
 ) -> tuple[list[Task], PlanStats]:
     stats = PlanStats()
     payload_contexts = {p: frozenset(tag_payload_contexts(p)) for p in payloads}
     tasks: list[Task] = []
+    fb_cap = int(max_fallback_payloads) if max_fallback_payloads and int(max_fallback_payloads) > 0 else None
 
     for target_url, results in probe_results.items():
         for pr in results:
@@ -103,11 +105,12 @@ def plan_tasks(
             state = pr.reflection.state
 
             if state in FALLBACK_STATES:
-                # Probe gave us nothing usable -- run the ORIGINAL full payload
-                # list against this point, unfiltered, exactly as v1 would have.
+                # Probe gave us nothing usable -- run full payload coverage unless
+                # the operator explicitly opted into --max-fallback-payloads.
                 stats.fallback_points += 1
-                stats.full_coverage_tasks += len(payloads)
-                for p in payloads:
+                chosen = payloads[:fb_cap] if fb_cap is not None else payloads
+                stats.full_coverage_tasks += len(chosen)
+                for p in chosen:
                     tasks.append(Task(pr.point, p, context=f"fallback:{state.value}"))
                 continue
 
@@ -123,9 +126,10 @@ def plan_tasks(
             if state == ProbeState.AMBIGUOUS:
                 stats.ambiguous_points += 1
                 # Ambiguous means "reflected but we don't trust the context
-                # classification" -- run the full list, same as a fallback point.
-                stats.full_coverage_tasks += len(payloads)
-                for p in payloads:
+                # classification" -- run full coverage unless --max-fallback-payloads is set.
+                chosen = payloads[:fb_cap] if fb_cap is not None else payloads
+                stats.full_coverage_tasks += len(chosen)
+                for p in chosen:
                     tasks.append(Task(pr.point, p, context="ambiguous"))
                 continue
 

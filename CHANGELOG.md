@@ -11,6 +11,12 @@ Major additive release introducing an unlimited concurrent same-origin BFS crawl
 - **New CLI Flags & Interactive Wizard (`reflectra/cli.py`, `reflectra/wizard.py`)**: Added `-b/--browsers`, `--wait`, `--no-browser`, `--show-browser`, `--only-params`, `--no-query`, `--no-fragment`, `--no-ext`, `--params`, `--all-payloads`, `--keep-going`, `--fixed-ua`, `--setup-telegram`, `--no-telegram`, `--setup-discord`, `--no-discord`, `--discord-webhook`, `--crawl*`, plus interactive unlimited crawl prompts in `STEP 2`.
 - **Tests (`tests/test_v81_analyzers.py`)**: Added unit, loopback, proxy-isolation, CDP header, neterror DOM, atomic cap, depth-7 crawl, JS mining, sitemap index, and VAPT HTML report tests (**`88/88` passing** on WSL2 Kali).
 
+### Added & Hardened (v8.1.0 Precision & Isolation Polish)
+- **Normalized dynamic baseline dialog suppression (`reflectra/browser.py`)**: Collapses ISO timestamps, `HH:MM:SS` clocks, UUIDs, long hex tokens, and digit runs via `normalize_dialog_text()` so dynamic site-native alerts downgrade to `INCONCLUSIVE`, while bare numeric alerts (`1` vs `2`) are never suppressed unless exact strings match.
+- **Cross-task WebDriver isolation (`reflectra/browser.py`)**: Drains stray pending alerts and navigates reused drivers to `about:blank` before pool release so delayed alerts from task N cannot bleed into task N+1.
+- **Opt-in fallback queue cap (`reflectra/planner.py`, `reflectra/cli.py`)**: Added `--max-fallback-payloads N` (`0` = full coverage default, preserving existing coverage guarantees) to bound `AMBIGUOUS` / probe-failed browser queues deterministically when needed.
+- **Enhanced static SPA route mining & structured POST specs (`reflectra/discovery.py`)**: Unescapes JSON-escaped slashes (`\/api\/...`), matches router `path`/`route`/`pathname`/`page`/`to`/`href` literals, and emits `post_form_specs` alongside `post_forms`.
+
 ### Removed (Repository Cleanup)
 - Removed `Dockerfile`, `.dockerignore`, and `.github/workflows/publish-package.yml` (GHCR workflow), plus Docker/GHCR references in `README.md` and `docs/index.html`, and added local Docker/lab ignore rules to `.gitignore` so container/lab files are never uploaded to GitHub.
 

@@ -214,7 +214,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     scan.add_argument("--no-ext", action="store_true", help="Skip static asset extensions (.png, .css, .js, .pdf, etc.)")
     scan.add_argument("--params", default="", help="Comma-separated known query param names to include on target URLs")
     scan.add_argument("--max-payloads-per-point", type=int, default=0,
-                      help="Cap payloads tried per injection point (0 = no cap)")
+                      help="Cap payloads tried per reflected injection point (0 = no cap)")
+    scan.add_argument("--max-fallback-payloads", type=int, default=0,
+                      help="Explicit opt-in cap for ambiguous/probe-failed fallback points (0 = full coverage)")
     scan.add_argument("--all-payloads", action="store_true", help="Explicitly disable any profile payload cap")
     scan.add_argument("--no-context-filter", "--no-filter", dest="no_context_filter", action="store_true",
                       help="Skip phase-1 reflection probing; run full payload list against every point")
@@ -767,12 +769,16 @@ def main(argv: list[str] | None = None) -> int:
                     passive_findings.extend(enc_findings)
 
     max_pp = None if getattr(args, "all_payloads", False) else (args.max_payloads_per_point or None)
-    tasks, plan_stats = plan_tasks(probe_results, payloads, max_pp, args.skip_unreflected, logger)
-    if max_pp and (plan_stats.ambiguous_points + plan_stats.fallback_points) > 0:
+    max_fb = None if getattr(args, "all_payloads", False) else (getattr(args, "max_fallback_payloads", 0) or None)
+    tasks, plan_stats = plan_tasks(
+        probe_results, payloads, max_pp, args.skip_unreflected, logger,
+        max_fallback_payloads=max_fb,
+    )
+    if max_pp and not max_fb and (plan_stats.ambiguous_points + plan_stats.fallback_points) > 0:
         logger.warning(
             f"[!] Note: --max-payloads-per-point={max_pp} only caps REFLECTED points; "
             f"{plan_stats.ambiguous_points + plan_stats.fallback_points} ambiguous/probe-failed point(s) "
-            f"retain full coverage ({len(payloads)} payload(s) each)."
+            f"retain full coverage ({len(payloads)} payload(s) each). Pass --max-fallback-payloads N to bound them."
         )
 
     max_confirmed = None if getattr(args, "keep_going", False) else getattr(args, "max_confirmed", None)

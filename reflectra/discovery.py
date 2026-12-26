@@ -39,6 +39,7 @@ _JS_ENDPOINT_RES = (
     re.compile(r"""\.(?:open)\s*\(\s*['"`](?:GET|POST|PUT|PATCH|DELETE)['"`]\s*,\s*['"`]((?:https?://|/|./|\.\./)[^'"`\s\\{}()]{1,220})['"`]""", re.IGNORECASE),
     re.compile(r"""(?:\$|\bjQuery)\.(?:get|post|ajax|getJSON)\s*\(\s*['"`]((?:https?://|/|./|\.\./)[^'"`\s\\{}()]{1,220})['"`]"""),
     re.compile(r"""\b(?:location\.href|window\.location|action|endpoint|apiUrl|url)\s*[:=]\s*['"`]((?:/[A-Za-z0-9_.\-/]{1,180})(?:\?[A-Za-z0-9_=&%.\-]{1,180})?)['"`]"""),
+    re.compile(r"""\b(?:path|route|pathname|page|to|href)\s*['"]?\s*[:=]\s*['"`]((?:/[A-Za-z0-9_.\-/]{1,180})(?:\?[A-Za-z0-9_=&%.\-]{1,180})?)['"`]"""),
     re.compile(r"""['"`](/(?:api|v\d+|search|query|user|users|admin|account|auth|login|register|profile|item|items|product|products|page|pages|docs|app|dashboard|settings|filter|find|view|details|report|export|download|upload|graphql|rest)[A-Za-z0-9_.\-/]*(?:\?[A-Za-z0-9_=&%.\-]{1,180})?)['"`]""", re.IGNORECASE),
 )
 
@@ -183,10 +184,12 @@ def _strip_js_comments(js_text: str) -> str:
 
 
 def extract_js_endpoints(base_url: str, js_text: str, scope_guard=None, max_urls: int = 0) -> List[str]:
-    """Passively mine same-origin relative/absolute route strings from JavaScript."""
+    """Passively mine same-origin relative/absolute & JSON-escaped SPA routes from JavaScript."""
     cleaned = _strip_js_comments(js_text)
     if not cleaned:
         return []
+    if r"\/" in cleaned:
+        cleaned = cleaned.replace(r"\/", "/")
     found: List[str] = []
     seen: set[str] = set()
     for rx in _JS_ENDPOINT_RES:
@@ -240,6 +243,7 @@ def extract_page_artifacts(
     discovered: List[str] = []
     nav_links: List[str] = []
     post_forms: List[str] = []
+    post_form_specs: List[Dict[str, Any]] = []
     js_endpoints: List[str] = []
     seen: set[str] = set()
     seen_nav: set[str] = set()
@@ -274,6 +278,7 @@ def extract_page_artifacts(
             if label not in seen_post:
                 seen_post.add(label)
                 post_forms.append(label)
+                post_form_specs.append({"method": method, "action": action, "params": list(params)})
 
     if mine_js and html_body:
         for m in _INLINE_SCRIPT_RE.finditer(html_body):
@@ -299,6 +304,7 @@ def extract_page_artifacts(
         "nav_links": nav_links,
         "js_endpoints": js_endpoints,
         "post_forms": post_forms,
+        "post_form_specs": post_form_specs,
         "scripts": scripts,
         "unsafe_blank_links": sorted(set(parser.unsafe_blank_links))[:50],
     }
@@ -427,6 +433,7 @@ def crawl_site(
     seen_scripts: set[str] = set()
     fetched_scripts: set[str] = set()
     post_forms: List[str] = []
+    post_form_specs: List[Dict[str, Any]] = []
     seen_post: set[str] = set()
     unsafe_blank: set[str] = set()
     meta_origins_checked: set[str] = set()
@@ -568,10 +575,13 @@ def crawl_site(
                         _record_route(u, origin)
                     for nl in art["nav_links"]:
                         _record_route(nl, origin)
-                    for pf in art["post_forms"]:
+                    for idx_pf, pf in enumerate(art["post_forms"]):
                         if pf not in seen_post:
                             seen_post.add(pf)
                             post_forms.append(pf)
+                            specs = art.get("post_form_specs") or []
+                            if idx_pf < len(specs):
+                                post_form_specs.append(specs[idx_pf])
                     for s in art["scripts"]:
                         if s not in seen_scripts and (url_cap <= 0 or len(scripts) < url_cap):
                             seen_scripts.add(s)
@@ -614,6 +624,7 @@ def crawl_site(
         "urls": endpoints,
         "all_routes": all_routes,
         "post_forms": post_forms,
+        "post_form_specs": post_form_specs,
         "scripts": scripts,
         "unsafe_blank_links": sorted(unsafe_blank)[:50],
     }

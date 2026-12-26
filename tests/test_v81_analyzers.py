@@ -933,6 +933,75 @@ class TestReflectraV81Analyzers(unittest.TestCase):
         self.assertEqual(len(eng_ok.findings), 1)
         self.assertEqual(eng_ok.findings[0].kind, FindingKind.CONFIRMED_XSS)
 
+    def test_v81_polishing_dialog_norm_isolation_fallback_and_spa(self):
+        from reflectra.browser import _dialogs_match_baseline, normalize_dialog_text
+        from reflectra.models import ProbeState, ReflectionResult
+        from reflectra.planner import plan_tasks
+        from reflectra.probe import ProbeResult
+
+        # 1) Normalized dynamic site-native alert suppression (never suppresses bare numbers unless exact)
+        self.assertEqual(normalize_dialog_text("Session expires in 59s at 13:34:01"), "Session expires in <NUM>s at <TIME>")
+        self.assertTrue(_dialogs_match_baseline("Session expires in 59s", "Session expires in 58s"))
+        self.assertTrue(_dialogs_match_baseline("Notice 2026-12-26T10:00:00Z", "Notice 2026-12-26T10:05:12Z"))
+        self.assertTrue(_dialogs_match_baseline("1", "1"))
+        self.assertFalse(_dialogs_match_baseline("1", "2"))
+        self.assertFalse(_dialogs_match_baseline("42", "99"))
+
+        # 2) Cross-task driver isolation drains stray alert and resets to about:blank before release
+        nav_log: list[str] = []
+        alert_accepted = {"n": 0}
+        from selenium.common.exceptions import TimeoutException, UnexpectedAlertPresentException, WebDriverException
+        from selenium.webdriver.support import expected_conditions as EC
+
+        class _IsoAlert:
+            text = "stray"
+            def accept(self):
+                alert_accepted["n"] += 1
+
+        class _IsoDriver:
+            current_url = f"{self.base}/search?q=1"
+            def get(self, url):
+                nav_log.append(url)
+            def execute_script(self, _js):
+                return {"href": self.current_url, "isErr": False, "code": ""}
+            @property
+            def switch_to(self):
+                return SimpleNamespace(alert=_IsoAlert())
+
+        def _no_alert(_d, _t):
+            class _W:
+                def until(self, _c):
+                    raise TimeoutException("none")
+            return _W()
+
+        eng_iso = BrowserConfirmationEngine(1, 0.1, _null_logger(), probe_sinks=False)
+        pt = ParamPoint(f"{self.base}/search?q=1", "query", "q")
+        with mock.patch.object(eng_iso.driver_pool, "acquire", return_value=_IsoDriver()), \
+             mock.patch.object(eng_iso.driver_pool, "release") as mrel, \
+             mock.patch("reflectra.browser._load_selenium", return_value=(None, TimeoutException, UnexpectedAlertPresentException, WebDriverException, None, None, EC, _no_alert, None)):
+            eng_iso.confirm_one(Task(pt, "probe", "html"))
+        self.assertGreaterEqual(alert_accepted["n"], 1)
+        self.assertEqual(nav_log[-1], "about:blank")
+        self.assertEqual(mrel.call_count, 1)
+
+        # 3) Opt-in --max-fallback-payloads bounds AMBIGUOUS/FALLBACK without breaking default full coverage
+        payloads = [f"p{i}" for i in range(10)]
+        amb_res = {pt.base_url: [ProbeResult(pt, ReflectionResult("m", ProbeState.AMBIGUOUS))]}
+        tasks_full, _ = plan_tasks(amb_res, payloads, max_payloads_per_point=2, skip_unreflected=False, logger=_null_logger())
+        self.assertEqual(len(tasks_full), 10)
+        tasks_cap, _ = plan_tasks(amb_res, payloads, max_payloads_per_point=2, skip_unreflected=False, logger=_null_logger(), max_fallback_payloads=3)
+        self.assertEqual(len(tasks_cap), 3)
+
+        # 4) SPA route extraction (JSON-escaped slashes, router path, Next.js page key) + structured post_form_specs
+        spa_js = r'const a="\/api\/v1\/items?k=1"; const routes=[{path:"/dashboard"},{page:"/checkout"}];'
+        spa_eps = extract_js_endpoints(f"{self.base}/", spa_js)
+        self.assertIn(f"{self.base}/api/v1/items?k=1", spa_eps)
+        self.assertIn(f"{self.base}/dashboard", spa_eps)
+        self.assertIn(f"{self.base}/checkout", spa_eps)
+
+        art = extract_page_artifacts(f"{self.base}/", '<form method="POST" action="/save"><input name="title"><input name="body"></form>')
+        self.assertEqual(art["post_form_specs"], [{"method": "POST", "action": f"{self.base}/save", "params": ["title", "body"]}])
+
 
 if __name__ == "__main__":
     unittest.main()

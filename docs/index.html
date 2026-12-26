@@ -6,7 +6,7 @@
 <title>Reflectra v8.1.0 — Context-Aware XSS Scanner, Unlimited BFS Crawler &amp; VAPT Reporting</title>
 <meta name="description" content="Reflectra v8.1.0: context-aware XSS detection, unlimited same-origin BFS crawling, JS route mining, passive header/JS/encoding audits, proxy-hardened Chrome confirmation, and full VAPT HTML/SARIF/JUnit/JSONL/MD reports.">
 <meta property="og:title" content="Reflectra v8.1.0 — Context-Aware XSS Scanner">
-<meta property="og:description" content="94 CLI Options (113 Flags) · Unlimited BFS Crawler · 7 Exporters · Full VAPT HTML Report · ScopeGuard">
+<meta property="og:description" content="95 CLI Options (114 Flags) · Unlimited BFS Crawler · 7 Exporters · Full VAPT HTML Report · ScopeGuard">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://pratik-khairnar-sec.github.io/Reflectra/">
 <meta property="og:image" content="https://raw.githubusercontent.com/pratik-khairnar-sec/Reflectra/main/assets/reflectra-banner.svg">
@@ -128,18 +128,18 @@ footer a { color: var(--cyan); text-decoration: none; }
     <div class="ctas">
       <a href="#cli-builder" class="btn-p">Open CLI Builder</a>
       <a href="https://github.com/pratik-khairnar-sec/Reflectra/releases/tag/v8.1.0" class="btn-g" target="_blank" rel="noopener">v8.1.0 Release</a>
-      <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/CLI_REFERENCE.md" class="btn-g" target="_blank" rel="noopener">CLI Reference (94 Options)</a>
+      <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/CLI_REFERENCE.md" class="btn-g" target="_blank" rel="noopener">CLI Reference (95 Options)</a>
     </div>
     <div class="clone">
       <code id="cloneCmd">git clone https://github.com/pratik-khairnar-sec/Reflectra.git</code>
       <button class="cbtn" id="cloneBtn" onclick="copyEl('cloneCmd','cloneBtn','Copy')">Copy</button>
     </div>
     <div class="kpis">
-      <div class="kpi"><small>CLI Options</small><strong style="color:var(--cyan);">94 (113 Flags)</strong></div>
+      <div class="kpi"><small>CLI Options</small><strong style="color:var(--cyan);">95 (114 Flags)</strong></div>
       <div class="kpi"><small>Exporters</small><strong style="color:var(--teal);">7 Formats</strong></div>
       <div class="kpi"><small>Catalog</small><strong style="color:var(--violet);">2,605 Entries</strong></div>
       <div class="kpi"><small>Crawler</small><strong style="color:var(--emerald);">Unlimited BFS</strong></div>
-      <div class="kpi"><small>WSL2 Suite</small><strong style="color:#6EE7B7;">88/88 PASS</strong></div>
+      <div class="kpi"><small>WSL2 Suite</small><strong style="color:#6EE7B7;">90/90 PASS</strong></div>
       <div class="kpi"><small>Self-Test</small><strong style="color:var(--amber);">8/8 PASS</strong></div>
     </div>
   </div>
@@ -186,7 +186,7 @@ footer a { color: var(--cyan); text-decoration: none; }
     <div class="sec-h">
       <div class="sec-tag">Verified Command Generator</div>
       <h2>Build a Reflectra v8.1.0 Command</h2>
-      <p>Every flag maps directly to <code>reflectra.cli.build_arg_parser()</code> (<code>94</code> options / <code>113</code> flags &amp; aliases).</p>
+      <p>Every flag maps directly to <code>reflectra.cli.build_arg_parser()</code> (<code>95</code> options / <code>114</code> flags &amp; aliases).</p>
     </div>
     <div class="panel">
       <div class="grid-3">
@@ -242,7 +242,7 @@ footer a { color: var(--cyan); text-decoration: none; }
       <table>
         <thead><tr><th>Layer</th><th>Environment</th><th>Result</th></tr></thead>
         <tbody>
-          <tr><td><strong>Full Test Suite (incl. Chrome 159)</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">89/89 PASS</td></tr>
+          <tr><td><strong>Full Test Suite (incl. Chrome 159)</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">90/90 PASS</td></tr>
           <tr><td><strong>Offline Self-Test</strong></td><td>WSL2 Kali (<code>127.0.0.1:0</code>)</td><td style="color:var(--emerald);font-weight:700;">8/8 PASS · --doctor OK</td></tr>
           <tr><td><strong>GitHub Actions CI (9 Jobs)</strong></td><td><code>ubuntu-latest</code> (<code>3.10–3.13</code>) + <code>windows-latest</code> (<code>3.9–3.13</code>)</td><td><a href="https://github.com/pratik-khairnar-sec/Reflectra/actions/workflows/ci.yml" target="_blank" rel="noopener" style="color:var(--cyan);">Live CI Workflow</a></td></tr>
         </tbody>

@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -42,6 +43,37 @@ from urllib.parse import urlsplit
 _DRIVER_INIT_LOCK = threading.Lock()
 _LOOPBACK_NO_PROXY = ("localhost", "127.0.0.1", "::1")
 _SKIP_CDP_HEADERS = frozenset({"host", "content-length", "cookie", "connection", "accept-encoding"})
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+_ISO_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
+_CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_HEX_TOKEN_RE = re.compile(r"\b[0-9a-f]{8,}\b", re.IGNORECASE)
+_DIGITS_RE = re.compile(r"\d+")
+
+
+def normalize_dialog_text(text: str) -> str:
+    """Collapse volatile timestamps, UUIDs, hex tokens, and digit runs in native alerts."""
+    norm = str(text or "").strip()
+    if not norm:
+        return ""
+    norm = _ISO_TS_RE.sub("<TS>", norm)
+    norm = _UUID_RE.sub("<UUID>", norm)
+    norm = _CLOCK_RE.sub("<TIME>", norm)
+    norm = _HEX_TOKEN_RE.sub("<HEX>", norm)
+    norm = _DIGITS_RE.sub("<NUM>", norm)
+    return re.sub(r"\s+", " ", norm).strip()
+
+
+def _dialogs_match_baseline(base_dialog: Optional[str], candidate_dialog: str) -> bool:
+    """Return True when candidate matches baseline literally or via non-trivial template."""
+    if base_dialog is None:
+        return False
+    if base_dialog == candidate_dialog:
+        return True
+    nb = normalize_dialog_text(base_dialog)
+    nc = normalize_dialog_text(candidate_dialog)
+    # Never suppress bare numeric/placeholder-only alerts unless exact string matched above.
+    stripped = re.sub(r"<(?:TS|UUID|TIME|HEX|NUM)>|\W+", "", nc)
+    return bool(nb) and len(stripped) >= 3 and nb == nc
 
 
 def normalize_chrome_proxy(proxy: Optional[str]) -> Optional[str]:
@@ -448,7 +480,7 @@ class BrowserConfirmationEngine:
         base_dialog = self._get_baseline_dialog(
             driver, task, EC, WebDriverWait, TimeoutException, UnexpectedAlertPresentException, WebDriverException
         )
-        if base_dialog is not None and base_dialog == dialog_text:
+        if _dialogs_match_baseline(base_dialog, dialog_text):
             self._record(
                 FindingKind.INCONCLUSIVE,
                 task,
@@ -596,6 +628,15 @@ class BrowserConfirmationEngine:
                 self.tui.update(None)
 
         finally:
+            # Isolate reused drivers: drain delayed alerts and reset to about:blank so task N cannot bleed into task N+1.
+            try:
+                driver.switch_to.alert.accept()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                driver.get("about:blank")
+            except Exception:  # noqa: BLE001
+                pass
             self.driver_pool.release(driver)
 
     def _probe_sinks(self, driver, task: Task, injected_url: str) -> None:
