@@ -25,7 +25,7 @@
 ## Navigation
 
 - [Highlights (v8.1.0)](#highlights-v810)
-- [Quick Start & Container](#quick-start--container)
+- [Quick Start](#quick-start)
 - [Architecture & Modules](#architecture--modules)
 - [Core Workflows](#core-workflows)
 - [Exporters & Privacy](#exporters--privacy)
@@ -46,7 +46,7 @@
 
 ---
 
-## Quick Start & Container
+## Quick Start
 
 ```bash
 git clone https://github.com/pratik-khairnar-sec/Reflectra.git
@@ -62,14 +62,6 @@ Launch the interactive rounded-box wizard:
 
 ```bash
 reflectra
-```
-
-Container image (GHCR, non-root `uid 10001`):
-
-```bash
-docker pull ghcr.io/pratik-khairnar-sec/reflectra:8.1.0
-docker run --rm ghcr.io/pratik-khairnar-sec/reflectra:8.1.0 --doctor
-docker run --rm ghcr.io/pratik-khairnar-sec/reflectra:8.1.0 --self-test
 ```
 
 ---
@@ -170,7 +162,7 @@ All **`94` CLI options (`113` flags/aliases)** are documented in [`docs/CLI_REFE
 
 - **Detection scope:** Reflectra focuses on context-aware XSS detection, browser dialog confirmation, and enterprise governance — it intentionally does **not** include WAF-bypass payload mutators or AI exploit generators.
 - **YAML OpenAPI:** JSON specs work with zero extra dependencies; YAML requires optional `PyYAML`.
-- **Browser engine:** Full live dialog confirmation requires Chrome/Chromium + `selenium` + `webdriver_manager`. The Docker image targets lightweight probe/dry-run/audit/CI workflows without bundling Chromium.
+- **Browser engine:** Full live dialog confirmation requires Chrome/Chromium + `selenium` + `webdriver_manager` (passive/probe/crawl/dry-run/audit modes run without Chromium via `--no-browser`).
 - **CI Python 3.9 on Ubuntu:** Excluded on `ubuntu-latest` (`Ubuntu 26.04` dropped prebuilt `3.9` tarballs); verified continuously on `windows-latest`.
 
 ---

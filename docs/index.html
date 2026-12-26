@@ -236,16 +236,15 @@ footer a { color: var(--cyan); text-decoration: none; }
   <div class="container">
     <div class="sec-h">
       <div class="sec-tag">Verification</div>
-      <h2>Measured Tests &amp; Container Support</h2>
+      <h2>Measured Tests &amp; CI</h2>
     </div>
     <div class="tbl">
       <table>
         <thead><tr><th>Layer</th><th>Environment</th><th>Result</th></tr></thead>
         <tbody>
-          <tr><td><strong>Full Test Suite (incl. Chrome 159)</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">88/88 PASS</td></tr>
+          <tr><td><strong>Full Test Suite (incl. Chrome 159)</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">89/89 PASS</td></tr>
           <tr><td><strong>Offline Self-Test</strong></td><td>WSL2 Kali (<code>127.0.0.1:0</code>)</td><td style="color:var(--emerald);font-weight:700;">8/8 PASS · --doctor OK</td></tr>
           <tr><td><strong>GitHub Actions CI (9 Jobs)</strong></td><td><code>ubuntu-latest</code> (<code>3.10–3.13</code>) + <code>windows-latest</code> (<code>3.9–3.13</code>)</td><td><a href="https://github.com/pratik-khairnar-sec/Reflectra/actions/workflows/ci.yml" target="_blank" rel="noopener" style="color:var(--cyan);">Live CI Workflow</a></td></tr>
-          <tr><td><strong>GHCR Container Image</strong></td><td><code>ghcr.io/pratik-khairnar-sec/reflectra:8.1.0</code></td><td>Non-root <code>uid 10001</code> (probe, crawl, dry-run, audit, CI)</td></tr>
         </tbody>
       </table>
     </div>

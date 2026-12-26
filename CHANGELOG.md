@@ -11,6 +11,9 @@ Major additive release introducing an unlimited concurrent same-origin BFS crawl
 - **New CLI Flags & Interactive Wizard (`reflectra/cli.py`, `reflectra/wizard.py`)**: Added `-b/--browsers`, `--wait`, `--no-browser`, `--show-browser`, `--only-params`, `--no-query`, `--no-fragment`, `--no-ext`, `--params`, `--all-payloads`, `--keep-going`, `--fixed-ua`, `--setup-telegram`, `--no-telegram`, `--setup-discord`, `--no-discord`, `--discord-webhook`, `--crawl*`, plus interactive unlimited crawl prompts in `STEP 2`.
 - **Tests (`tests/test_v81_analyzers.py`)**: Added unit, loopback, proxy-isolation, CDP header, neterror DOM, atomic cap, depth-7 crawl, JS mining, sitemap index, and VAPT HTML report tests (**`88/88` passing** on WSL2 Kali).
 
+### Removed (Repository Cleanup)
+- Removed `Dockerfile`, `.dockerignore`, and `.github/workflows/publish-package.yml` (GHCR workflow), plus Docker/GHCR references in `README.md` and `docs/index.html`, and added local Docker/lab ignore rules to `.gitignore` so container/lab files are never uploaded to GitHub.
+
 ### Fixed (v8.1.0 False-Positive Hardening)
 - **`reflectra/browser.py` (site-native dialog suppression)**: Added lazy baseline dialog check (`_baseline_dialogs`) triggered only when a candidate alert fires; loads the endpoint with benign marker `rfxbasecheck` once per `base_url` and downgrades identical site-native dialogs from `CONFIRMED_XSS` to `INCONCLUSIVE`.
 - **`reflectra/sinks.py`**: Restricted DOM-sink lead scanning strictly to comment-stripped `<script>` block bodies with statement-bounded regexes (`[^;\r\n]{1,200}`); removed overly broad bare `$(` token and prose/attribute false positives.

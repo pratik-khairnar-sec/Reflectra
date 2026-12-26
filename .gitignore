@@ -7,3 +7,12 @@ reports/
 *.log
 .reflectra/
 reflectra_report.html
+
+# Local Docker & lab files (never upload to GitHub)
+Dockerfile
+.dockerignore
+docker-compose*.yml
+docker-compose*.yaml
+lab/
+labs/
+vuln_lab*.py
