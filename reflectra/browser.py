@@ -373,6 +373,7 @@ class BrowserConfirmationEngine:
         self.stop_target_on_confirm = stop_target_on_confirm
         self._stopped_targets: set[str] = set()
         self._confirmed_count = 0
+        self._baseline_dialogs: dict[str, Optional[str]] = {}
         self._stop_event = threading.Event()
         self.on_finding = on_finding
         self.rate_limiter = rate_limiter
@@ -385,6 +386,79 @@ class BrowserConfirmationEngine:
 
     def _task_key(self, task: Task) -> str:
         return f"{task.point.base_url}|{task.point.location}|{task.point.param}|{task.payload}"
+
+    def _get_baseline_dialog(
+        self,
+        driver,
+        task: Task,
+        EC,
+        WebDriverWait,
+        TimeoutException,
+        UnexpectedAlertPresentException,
+        WebDriverException,
+    ) -> Optional[str]:
+        """Lazily check whether a benign marker triggers a site-native dialog on this endpoint."""
+        base_url = task.point.base_url
+        with self._lock:
+            if base_url in self._baseline_dialogs:
+                return self._baseline_dialogs[base_url]
+        baseline_url = task.point.render("rfxbasecheck")
+        base_dialog: Optional[str] = None
+        cache_result = False
+        try:
+            driver.get(baseline_url)
+            if self.settle_wait > 0:
+                time.sleep(self.settle_wait)
+            try:
+                alert = WebDriverWait(driver, min(self.dialog_timeout, 1.5)).until(EC.alert_is_present())
+                base_dialog = str(alert.text)
+                alert.accept()
+                cache_result = True
+            except TimeoutException:
+                cache_result = True
+        except UnexpectedAlertPresentException:
+            try:
+                alert = driver.switch_to.alert
+                base_dialog = str(alert.text)
+                alert.accept()
+                cache_result = True
+            except WebDriverException:
+                cache_result = False
+        except WebDriverException:
+            cache_result = False
+        if cache_result:
+            with self._lock:
+                self._baseline_dialogs.setdefault(base_url, base_dialog)
+                return self._baseline_dialogs[base_url]
+        return None
+
+    def _record_dialog_hit(
+        self,
+        driver,
+        task: Task,
+        injected_url: str,
+        dialog_text: str,
+        task_key: str,
+        EC,
+        WebDriverWait,
+        TimeoutException,
+        UnexpectedAlertPresentException,
+        WebDriverException,
+    ) -> None:
+        base_dialog = self._get_baseline_dialog(
+            driver, task, EC, WebDriverWait, TimeoutException, UnexpectedAlertPresentException, WebDriverException
+        )
+        if base_dialog is not None and base_dialog == dialog_text:
+            self._record(
+                FindingKind.INCONCLUSIVE,
+                task,
+                injected_url,
+                dialog_text=dialog_text,
+                detail="dialog also fired on clean baseline load (site-native alert)",
+                task_key=task_key,
+            )
+            return
+        self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
 
     def confirm_one(self, task: Task) -> None:
         """Original per-payload confirmation logic (v1 _check_injection),
@@ -467,7 +541,10 @@ class BrowserConfirmationEngine:
                     alert.accept()
                     if self.circuit_breaker is not None:
                         self.circuit_breaker.record_success(injected_url)
-                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
+                    self._record_dialog_hit(
+                        driver, task, injected_url, dialog_text, task_key,
+                        EC, WebDriverWait, TimeoutException, UnexpectedAlertPresentException, WebDriverException,
+                    )
                     return
                 except TimeoutException:
                     # Only inspect error state AFTER alert wait expires so active JS alerts are never dismissed.
@@ -489,7 +566,10 @@ class BrowserConfirmationEngine:
                     alert.accept()
                     if self.circuit_breaker is not None:
                         self.circuit_breaker.record_success(injected_url)
-                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
+                    self._record_dialog_hit(
+                        driver, task, injected_url, dialog_text, task_key,
+                        EC, WebDriverWait, TimeoutException, UnexpectedAlertPresentException, WebDriverException,
+                    )
                     return
                 except WebDriverException:
                     pass

@@ -147,14 +147,8 @@ def audit_response_headers(
                 "CWE-430",
             )
 
-    if has_reflection and "text/html" in ctype:
-        add(
-            FindingKind.CONTENT_TYPE_RISK,
-            "content-type",
-            f"Reflection occurs in browser-renderable '{ctype}' response.",
-            "INFO",
-            "CWE-79",
-        )
+    if has_reflection and ("json" in ctype or "javascript" in ctype or "text/plain" in ctype) and xcto != "nosniff":
+        pass  # handled cleanly above without spamming INFO on properly escaped text/html
 
     xfo = _get_header(headers, "X-Frame-Options").strip().lower()
     has_frame_ancestors = bool(csp_raw and "frame-ancestors" in _parse_csp(csp_raw))

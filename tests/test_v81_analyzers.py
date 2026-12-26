@@ -813,6 +813,126 @@ class TestReflectraV81Analyzers(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_false_positive_guards_v811(self):
+        from reflectra.sinks import find_reachable_sinks
+
+        # 1) sinks.py ignores HTML prose, attributes, bare $(, and JS comments
+        self.assertEqual(find_reachable_sinks("<p>innerHTML = rfxmark123</p>", "rfxmark123"), [])
+        self.assertEqual(find_reachable_sinks("<div data-x='rfxmark123'></div>", "rfxmark123"), [])
+        self.assertEqual(find_reachable_sinks("<script>$(rfxmark123); // el.innerHTML = rfxmark123</script>", "rfxmark123"), [])
+        self.assertEqual(find_reachable_sinks("<script>/* document.write(rfxmark123) */</script>", "rfxmark123"), [])
+        hits = find_reachable_sinks("<script>el.innerHTML = rfxmark123;</script>", "rfxmark123")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].sink, "innerHTML")
+
+        # 2) js_audit.py strips comments, drops source-less LOW leads, handles preceding handler .origin check
+        self.assertEqual(
+            audit_js_source(f"{self.base}/c.js", "// const s = location.hash; el.innerHTML = s;", "c.js"),
+            [],
+        )
+        self.assertEqual(
+            audit_js_source(f"{self.base}/n.js", "el.innerHTML = '<b>static</b>';", "n.js"),
+            [],
+        )
+        pm_named_safe = audit_js_source(
+            f"{self.base}/pm.js",
+            "function onMsg(e){ if (e.origin !== 'https://app.example') return; } window.addEventListener('message', onMsg);",
+            "pm.js",
+        )
+        self.assertFalse(any(f.kind == FindingKind.POSTMESSAGE_NO_ORIGIN for f in pm_named_safe))
+        pm_loc_unsafe = audit_js_source(
+            f"{self.base}/pm2.js",
+            "const cur = location.origin; window.addEventListener('message', (e) => { eval(e.data); });",
+            "pm2.js",
+        )
+        self.assertTrue(any(f.kind == FindingKind.POSTMESSAGE_NO_ORIGIN for f in pm_loc_unsafe))
+
+        # 3) audit_headers.py does not emit INFO CONTENT_TYPE_RISK on reflected text/html
+        html_hdrs = audit_response_headers(
+            "https://app.example.com/search?q=1",
+            {"Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff"},
+            has_reflection=True,
+        )
+        self.assertFalse(any(f.kind == FindingKind.CONTENT_TYPE_RISK for f in html_hdrs))
+
+        # 4) probe.py treats application/json + nosniff reflection as NOT_REFLECTED
+        sess = build_session(None, None, False)
+        with mock.patch.object(sess, "get") as mget:
+            def _json_resp(url, **_kw):
+                q = parse_qs(urlsplit(url).query).get("q", [""])[0]
+                return SimpleNamespace(
+                    url=url,
+                    status_code=200,
+                    text=json.dumps({"echo": q}),
+                    headers={"Content-Type": "application/json; charset=utf-8", "X-Content-Type-Options": "nosniff"},
+                )
+            mget.side_effect = _json_resp
+            res_json = probe_target(f"{self.base}/api?q=test", sess, _null_logger())
+            self.assertFalse(res_json[0].reflection.reflected)
+            self.assertIn("nosniff", res_json[0].reflection.detail)
+
+        # 5) discovery.extract_js_endpoints strips JS comments before mining
+        js_eps = extract_js_endpoints(
+            f"{self.base}/",
+            '// fetch("/api/dead?a=1");\n/* axios.get("/api/old?b=2"); */\nfetch("/api/live?c=3");',
+        )
+        self.assertIn(f"{self.base}/api/live?c=3", js_eps)
+        self.assertFalse(any("dead" in u or "old" in u for u in js_eps))
+
+        # 6) browser.py suppresses site-native alerts firing on clean baseline load
+        from selenium.common.exceptions import TimeoutException, UnexpectedAlertPresentException, WebDriverException
+        from selenium.webdriver.support import expected_conditions as EC
+        from selenium.webdriver.support.ui import WebDriverWait
+
+        def _make_fake_driver(alert_map):
+            state = {"pending": None}
+            class _FakeAlert:
+                def __init__(self, txt):
+                    self.text = txt
+                def accept(self):
+                    state["pending"] = None
+            class _FakeDriver:
+                current_url = f"{self.base}/search?q=1"
+                def get(self, url):
+                    if "rfxbasecheck" in url:
+                        state["pending"] = alert_map.get("base")
+                    else:
+                        state["pending"] = alert_map.get("payload")
+                def execute_script(self, _js):
+                    return {"href": self.current_url, "isErr": False, "code": ""}
+                @property
+                def switch_to(self):
+                    return SimpleNamespace(alert=_FakeAlert(state["pending"]))
+            def _wait_factory(_drv, _to):
+                class _W:
+                    def until(self, _cond):
+                        if state["pending"] is None:
+                            raise TimeoutException("no alert")
+                        return _FakeAlert(state["pending"])
+                return _W()
+            return _FakeDriver(), _wait_factory
+
+        # Site-native alert ("notice") also fires on clean baseline -> INCONCLUSIVE
+        eng_fp = BrowserConfirmationEngine(1, 0.2, _null_logger(), probe_sinks=False)
+        drv_fp, wf_fp = _make_fake_driver({"base": "notice", "payload": "notice"})
+        pt = ParamPoint(f"{self.base}/search?q=1", "query", "q")
+        with mock.patch.object(eng_fp.driver_pool, "acquire", return_value=drv_fp), \
+             mock.patch.object(eng_fp.driver_pool, "release"), \
+             mock.patch("reflectra.browser._load_selenium", return_value=(None, TimeoutException, UnexpectedAlertPresentException, WebDriverException, None, None, EC, wf_fp, None)):
+            eng_fp.confirm_one(Task(pt, "<p>", "html"))
+        self.assertEqual(len(eng_fp.findings), 1)
+        self.assertEqual(eng_fp.findings[0].kind, FindingKind.INCONCLUSIVE)
+
+        # Genuine XSS (baseline has no alert) -> CONFIRMED_XSS
+        eng_ok = BrowserConfirmationEngine(1, 0.2, _null_logger(), probe_sinks=False)
+        drv_ok, wf_ok = _make_fake_driver({"base": None, "payload": "rfx-ok"})
+        with mock.patch.object(eng_ok.driver_pool, "acquire", return_value=drv_ok), \
+             mock.patch.object(eng_ok.driver_pool, "release"), \
+             mock.patch("reflectra.browser._load_selenium", return_value=(None, TimeoutException, UnexpectedAlertPresentException, WebDriverException, None, None, EC, wf_ok, None)):
+            eng_ok.confirm_one(Task(pt, "<p>", "html"))
+        self.assertEqual(len(eng_ok.findings), 1)
+        self.assertEqual(eng_ok.findings[0].kind, FindingKind.CONFIRMED_XSS)
+
 
 if __name__ == "__main__":
     unittest.main()

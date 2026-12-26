@@ -174,14 +174,23 @@ def _strip_frag_unless_spa(url: str) -> str:
     return urlunsplit(sp._replace(fragment=""))
 
 
+_JS_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_JS_LINE_COMMENT_RE = re.compile(r"(?<!:)//[^\r\n]*")
+
+
+def _strip_js_comments(js_text: str) -> str:
+    return _JS_LINE_COMMENT_RE.sub("", _JS_BLOCK_COMMENT_RE.sub("", js_text or ""))
+
+
 def extract_js_endpoints(base_url: str, js_text: str, scope_guard=None, max_urls: int = 0) -> List[str]:
     """Passively mine same-origin relative/absolute route strings from JavaScript."""
-    if not js_text:
+    cleaned = _strip_js_comments(js_text)
+    if not cleaned:
         return []
     found: List[str] = []
     seen: set[str] = set()
     for rx in _JS_ENDPOINT_RES:
-        for m in rx.finditer(js_text):
+        for m in rx.finditer(cleaned):
             raw = m.group(1).strip().rstrip(",;)")
             if not raw or raw.startswith("//") or any(ch in raw for ch in ("<", ">", "{", "}", " ", "\n", "\r")):
                 continue

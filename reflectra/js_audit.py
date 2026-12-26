@@ -18,6 +18,13 @@ from typing import List, Sequence
 from .models import Finding, FindingKind
 
 _INLINE_SCRIPT_RE = re.compile(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_JS_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_JS_LINE_COMMENT_RE = re.compile(r"(?<!:)//[^\r\n]*")
+_EVENT_ORIGIN_CHECK_RE = re.compile(r"\b(?:e|ev|evt|event|msg|message)\.origin\b", re.IGNORECASE)
+
+
+def _strip_js_comments(js_text: str) -> str:
+    return _JS_LINE_COMMENT_RE.sub("", _JS_BLOCK_COMMENT_RE.sub("", js_text or ""))
 
 _DOM_SOURCES_RE = re.compile(
     r"\b(?:location\.(?:hash|search|href|pathname)|document\.(?:referrer|URL|documentURI|cookie)|window\.name)\b"
@@ -49,7 +56,8 @@ _POSTMSG_RE = re.compile(
 
 def audit_js_source(url: str, js_text: str, source_label: str = "inline") -> List[Finding]:
     """Statically inspect JavaScript text for risky DOM/postMessage/raw-HTML patterns."""
-    if not js_text:
+    cleaned = _strip_js_comments(js_text)
+    if not cleaned:
         return []
     findings: List[Finding] = []
     seen: set[tuple[str, str]] = set()
@@ -72,10 +80,10 @@ def audit_js_source(url: str, js_text: str, source_label: str = "inline") -> Lis
             )
         )
 
-    sources = sorted(set(m.group(0) for m in _DOM_SOURCES_RE.finditer(js_text)))
-    for sink_name, rx in _DOM_SINKS:
-        if rx.search(js_text):
-            if sources:
+    sources = sorted(set(m.group(0) for m in _DOM_SOURCES_RE.finditer(cleaned)))
+    if sources:
+        for sink_name, rx in _DOM_SINKS:
+            if rx.search(cleaned):
                 add(
                     FindingKind.STATIC_DOM_LEAD,
                     f"dom:{sink_name}",
@@ -83,17 +91,9 @@ def audit_js_source(url: str, js_text: str, source_label: str = "inline") -> Lis
                     "MEDIUM",
                     "CWE-79",
                 )
-            else:
-                add(
-                    FindingKind.STATIC_DOM_LEAD,
-                    f"dom:{sink_name}",
-                    f"Sink '{sink_name}' present without obvious client source in same block.",
-                    "LOW",
-                    "CWE-79",
-                )
 
     for fw_name, rx in _FRAMEWORK_RAW_HTML:
-        if rx.search(js_text):
+        if rx.search(cleaned):
             add(
                 FindingKind.STATIC_DOM_LEAD,
                 f"framework:{fw_name}",
@@ -102,9 +102,10 @@ def audit_js_source(url: str, js_text: str, source_label: str = "inline") -> Lis
                 "CWE-79",
             )
 
-    for m in _POSTMSG_RE.finditer(js_text):
-        snippet = m.group(1)
-        if not re.search(r"\.origin\b", snippet):
+    for m in _POSTMSG_RE.finditer(cleaned):
+        body_snippet = m.group(1)
+        prev_snippet = cleaned[max(0, m.start() - 200):m.start()]
+        if not re.search(r"\.origin\b", body_snippet) and not _EVENT_ORIGIN_CHECK_RE.search(prev_snippet):
             add(
                 FindingKind.POSTMESSAGE_NO_ORIGIN,
                 "postmessage",

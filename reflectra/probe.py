@@ -153,6 +153,15 @@ def probe_target(
         if circuit_breaker is not None:
             circuit_breaker.record_success(url)
         reflection = classify_reflection(resp.text, marker)
+        ctype = str(resp.headers.get("Content-Type") or "").strip().lower()
+        xcto = str(resp.headers.get("X-Content-Type-Options") or "").strip().lower()
+        is_json_ct = ("application/json" in ctype or "application/ld+json" in ctype or "+json" in ctype)
+        if reflection.reflected and is_json_ct and xcto == "nosniff":
+            reflection = ReflectionResult(
+                marker=marker,
+                state=ProbeState.NOT_REFLECTED,
+                detail="non-HTML JSON response protected by X-Content-Type-Options: nosniff",
+            )
         if page_snapshots is not None:
             snap = page_snapshots.get(url)
             if snap is None:
