@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Image version tag (e.g. 8.0.0)"
+        description: "Image version tag (e.g. 8.1.0)"
         required: false
-        default: "8.0.0"
+        default: "8.1.0"
 
 concurrency:
   group: publish-package-${{ github.ref }}

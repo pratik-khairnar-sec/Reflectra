@@ -1,7 +1,7 @@
 """
 reflectra.banner
 -------------------
-Obsidian Pro terminal presentation for Reflectra v8.0.0:
+Obsidian Pro terminal presentation for Reflectra v8.1.0:
   - Violet -> Cyan -> Teal slant ASCII banner
   - Rounded status & summary boxes with automatic ASCII fallback on cp1252
   - Preserves all public helper signatures from v7.0.0.
@@ -124,16 +124,25 @@ def print_phase(label: str) -> None:
     print(ui_safe(c.cyan(f"\n[>] {label}")))
 
 
-def print_finding_live(kind: FindingKind, context: str, url: str) -> None:
+def print_finding_live(kind: FindingKind, context: str, url: str, detail: str = "") -> None:
     c = C(_color_enabled())
     tag = {
         FindingKind.CONFIRMED_XSS: c.green("[CONFIRMED]"),
         FindingKind.SINK_REACHABLE_LEAD: c.amber("[SINK-LEAD]"),
         FindingKind.BLIND_INJECTION: c.cyan("[BLIND-SENT]"),
+        FindingKind.SECURITY_HEADER_WEAKNESS: c.cyan("[HEADER]"),
+        FindingKind.STATIC_DOM_LEAD: c.amber("[DOM-LEAD]"),
+        FindingKind.POSTMESSAGE_NO_ORIGIN: c.amber("[POSTMSG]"),
+        FindingKind.ENCODING_GAP: c.violet("[ENC-GAP]"),
+        FindingKind.CONTENT_TYPE_RISK: c.cyan("[CTYPE]"),
         FindingKind.ERROR: c.red("[ERROR]"),
     }.get(kind, "[?]")
     short = url if len(url) < 110 else url[:107] + "..."
-    print(ui_safe(f"    {tag} {c.dim('[' + context + ']')} {short}"))
+    extra = ""
+    if kind == FindingKind.ERROR and detail:
+        clean = detail.splitlines()[0][:90]
+        extra = f" {c.dim('— ' + clean)}"
+    print(ui_safe(f"    {tag} {c.dim('[' + context + ']')} {short}{extra}"))
 
 
 def print_results_table(engine) -> None:
@@ -146,6 +155,11 @@ def print_results_table(engine) -> None:
         FindingKind.CONFIRMED_XSS: c.green,
         FindingKind.SINK_REACHABLE_LEAD: c.amber,
         FindingKind.BLIND_INJECTION: c.cyan,
+        FindingKind.SECURITY_HEADER_WEAKNESS: c.cyan,
+        FindingKind.STATIC_DOM_LEAD: c.amber,
+        FindingKind.POSTMESSAGE_NO_ORIGIN: c.amber,
+        FindingKind.ENCODING_GAP: c.violet,
+        FindingKind.CONTENT_TYPE_RISK: c.cyan,
         FindingKind.ERROR: c.red,
     }
 
@@ -166,6 +180,14 @@ def print_summary_block(engine, plan_stats) -> None:
     confirmed = sum(1 for f in engine.findings if f.kind == FindingKind.CONFIRMED_XSS)
     leads = sum(1 for f in engine.findings if f.kind == FindingKind.SINK_REACHABLE_LEAD)
     blind = sum(1 for f in engine.findings if f.kind == FindingKind.BLIND_INJECTION)
+    triage_kinds = {
+        FindingKind.SECURITY_HEADER_WEAKNESS,
+        FindingKind.STATIC_DOM_LEAD,
+        FindingKind.POSTMESSAGE_NO_ORIGIN,
+        FindingKind.ENCODING_GAP,
+        FindingKind.CONTENT_TYPE_RISK,
+    }
+    triage = sum(1 for f in engine.findings if f.kind in triage_kinds)
     errors = max(
         sum(1 for f in engine.findings if f.kind == FindingKind.ERROR),
         engine.stats.total_errors,
@@ -185,6 +207,7 @@ def print_summary_block(engine, plan_stats) -> None:
         f"{c.bold('CONFIRMED XSS')}          : {c.green(str(confirmed))}",
         f"{c.bold('SINK-REACHABLE LEADS')}   : {c.amber(str(leads))}  {c.dim('(unconfirmed)')}",
         f"{c.bold('BLIND INJECTIONS')}       : {c.cyan(str(blind))}  {c.dim('(unconfirmed)')}",
+        f"{c.bold('PASSIVE/TRIAGE FINDS')}   : {c.violet(str(triage))}  {c.dim('(headers/js/encoding)')}",
         f"{c.bold('ERRORS')}                 : {c.red(str(errors))}  {c.dim('(not safe)')}",
         f"{c.dim('browser requests sent  :')} {engine.stats.total_requests}",
         f"{c.dim('time taken             :')} {engine.stats.elapsed}s",

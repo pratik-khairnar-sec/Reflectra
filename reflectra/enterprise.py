@@ -2,7 +2,7 @@
 reflectra.enterprise
 -----------------------
 Additive, zero-new-dependency enterprise safety, interoperability, reporting,
-auditing, diagnostics, and live-TUI modules for Reflectra v8.0.0.
+auditing, diagnostics, and live-TUI modules for Reflectra v8.1.0.
 
 All modules are strictly pure Python stdlib (+ existing `requests` in
 self-test/webhook) and stay strictly within authorized detection, scope
@@ -578,6 +578,8 @@ def _finding_dict(f: Any) -> Dict[str, Any]:
         "payload": redact_sensitive(str(f.payload)),
         "dialog_text": redact_sensitive(str(f.dialog_text or "")),
         "detail": redact_sensitive(str(f.detail or "")),
+        "severity": str(getattr(f, "severity", "") or ""),
+        "cwe": str(getattr(f, "cwe", "") or ""),
         "timestamp": str(f.timestamp),
     }
 
@@ -598,20 +600,37 @@ class JsonlStreamWriter:
 
 
 def export_sarif(findings: Sequence[Any], output_path: str) -> None:
-    """Export redacted SARIF 2.1.0 report tagged CWE-79."""
+    """Export redacted SARIF 2.1.0 report tagged with exact CWE IDs."""
+    sarif_kinds = {
+        "CONFIRMED_XSS",
+        "SINK_REACHABLE_LEAD",
+        "BLIND_INJECTION",
+        "SECURITY_HEADER_WEAKNESS",
+        "STATIC_DOM_LEAD",
+        "POSTMESSAGE_NO_ORIGIN",
+        "ENCODING_GAP",
+        "CONTENT_TYPE_RISK",
+    }
     results: List[Dict[str, Any]] = []
     for f in findings:
         d = _finding_dict(f)
-        if d["kind"] not in ("CONFIRMED_XSS", "SINK_REACHABLE_LEAD", "BLIND_INJECTION"):
+        if d["kind"] not in sarif_kinds:
             continue
-        level = "error" if d["kind"] == "CONFIRMED_XSS" else "warning"
+        sev = d["severity"].upper()
+        if d["kind"] == "CONFIRMED_XSS" or sev == "HIGH":
+            level = "error"
+        elif sev == "INFO":
+            level = "note"
+        else:
+            level = "warning"
         rule_id = f"REFLECTRA-{d['kind']}"
-        fp = hashlib.sha256(f"{d['kind']}|{d['target_url']}|{d['context']}|{d['payload']}".encode("utf-8")).hexdigest()
+        fp = hashlib.sha256(f"{d['kind']}|{d['target_url']}|{d['context']}|{d['payload']}|{d['detail']}".encode("utf-8")).hexdigest()
         results.append({
             "ruleId": rule_id,
             "level": level,
             "message": {
                 "text": f"{d['kind']} in context '{d['context'] or 'unknown'}' on {d['target_url']}"
+                + (f": {d['detail']}" if d["detail"] else "")
             },
             "locations": [{
                 "physicalLocation": {
@@ -621,6 +640,8 @@ def export_sarif(findings: Sequence[Any], output_path: str) -> None:
             "partialFingerprints": {"primaryLocationLineHash": fp[:32]},
             "properties": {
                 "context": d["context"],
+                "severity": d["severity"],
+                "cwe": d["cwe"],
                 "dialog_text": d["dialog_text"],
                 "detail": d["detail"],
                 "timestamp": d["timestamp"],
@@ -645,6 +666,36 @@ def export_sarif(findings: Sequence[Any], output_path: str) -> None:
             "name": "BlindXssInjectionSent",
             "shortDescription": {"text": "Blind XSS probe sent (check external collector)"},
             "properties": {"tags": ["security", "external/cwe/cwe-79"]},
+        },
+        {
+            "id": "REFLECTRA-SECURITY_HEADER_WEAKNESS",
+            "name": "SecurityHeaderWeakness",
+            "shortDescription": {"text": "Missing or weak HTTP security header / cookie flag (CWE-693/1004/1021)"},
+            "properties": {"tags": ["security", "external/cwe/cwe-693"]},
+        },
+        {
+            "id": "REFLECTRA-STATIC_DOM_LEAD",
+            "name": "StaticDomSinkLead",
+            "shortDescription": {"text": "Static JavaScript DOM sink or raw-HTML framework directive (CWE-79)"},
+            "properties": {"tags": ["security", "external/cwe/cwe-79"]},
+        },
+        {
+            "id": "REFLECTRA-POSTMESSAGE_NO_ORIGIN",
+            "name": "PostMessageMissingOrigin",
+            "shortDescription": {"text": "postMessage listener missing .origin validation (CWE-345)"},
+            "properties": {"tags": ["security", "external/cwe/cwe-345"]},
+        },
+        {
+            "id": "REFLECTRA-ENCODING_GAP",
+            "name": "OutputEncodingGap",
+            "shortDescription": {"text": "Reflected metacharacter echoed without context-aware encoding (CWE-79)"},
+            "properties": {"tags": ["security", "external/cwe/cwe-79"]},
+        },
+        {
+            "id": "REFLECTRA-CONTENT_TYPE_RISK",
+            "name": "ContentTypeRisk",
+            "shortDescription": {"text": "Reflected Content-Type / MIME-sniffing exposure (CWE-430/79)"},
+            "properties": {"tags": ["security", "external/cwe/cwe-430"]},
         },
     ]
 
@@ -693,20 +744,24 @@ def export_markdown(findings: Sequence[Any], output_path: str, target_label: str
     confirmed = sum(1 for r in rows if r["kind"] == "CONFIRMED_XSS")
     leads = sum(1 for r in rows if r["kind"] == "SINK_REACHABLE_LEAD")
     blind = sum(1 for r in rows if r["kind"] == "BLIND_INJECTION")
+    triage = sum(1 for r in rows if r["kind"] in {
+        "SECURITY_HEADER_WEAKNESS", "STATIC_DOM_LEAD", "POSTMESSAGE_NO_ORIGIN",
+        "ENCODING_GAP", "CONTENT_TYPE_RISK",
+    })
     errors = sum(1 for r in rows if r["kind"] == "ERROR")
     lines = [
         f"# Reflectra v{VERSION} Assessment Report",
         "",
         f"- **Target:** `{redact_sensitive(target_label or 'as configured')}`",
         f"- **Generated:** `{datetime.now(timezone.utc).isoformat(timespec='seconds')}`",
-        f"- **Confirmed XSS:** `{confirmed}` | **Sink Leads:** `{leads}` | **Blind Sent:** `{blind}` | **Errors:** `{errors}`",
+        f"- **Confirmed XSS:** `{confirmed}` | **Sink Leads:** `{leads}` | **Blind Sent:** `{blind}` | **Passive/Triage:** `{triage}` | **Errors:** `{errors}`",
         "",
-        "| # | Kind | Context | Target | Detail |",
-        "| ---: | :--- | :--- | :--- | :--- |",
+        "| # | Kind | Severity | CWE | Context | Target | Detail |",
+        "| ---: | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for i, r in enumerate(rows, start=1):
         lines.append(
-            f"| {i} | `{r['kind']}` | `{r['context'] or 'unknown'}` | `{r['target_url']}` | `{r['dialog_text'] or r['detail']}` |"
+            f"| {i} | `{r['kind']}` | `{r['severity'] or '-'}` | `{r['cwe'] or '-'}` | `{r['context'] or 'unknown'}` | `{r['target_url']}` | `{r['dialog_text'] or r['detail']}` |"
         )
     Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -907,6 +962,26 @@ def run_self_test() -> Dict[str, Any]:
             export_sarif([Finding(FindingKind.CONFIRMED_XSS, f"http://127.0.0.1:{port}/search", "marker", f"http://127.0.0.1:{port}/search?q=marker", "html")], sarif_path)
             parsed = json.loads(Path(sarif_path).read_text(encoding="utf-8"))
             checks["sarif_export"] = parsed.get("version") == "2.1.0" and len(parsed["runs"][0]["results"]) == 1
+
+            # 5. v8.1.0 passive/benign analyzers
+            from .audit_headers import audit_response_headers
+            from .discovery import extract_page_artifacts
+            from .encoding_probe import classify_char_handling
+            from .js_audit import audit_js_source
+
+            hdr_f = audit_response_headers(f"http://127.0.0.1:{port}/", {"Content-Type": "text/html"}, set_cookies=["s=NEVERLEAK"])
+            checks["audit_headers"] = bool(hdr_f) and all("NEVERLEAK" not in x.detail for x in hdr_f)
+
+            disc = extract_page_artifacts(f"http://127.0.0.1:{port}/", '<a href="/next?a=1">n</a><script src="/a.js"></script>')
+            checks["discovery"] = bool(disc["urls"] and disc["scripts"])
+
+            js_f = audit_js_source(f"http://127.0.0.1:{port}/a.js", "el.innerHTML = location.hash; window.addEventListener('message', e => eval(e.data));")
+            checks["js_audit"] = any(x.kind == FindingKind.STATIC_DOM_LEAD for x in js_f) and any(x.kind == FindingKind.POSTMESSAGE_NO_ORIGIN for x in js_f)
+
+            checks["encoding_probe"] = (
+                classify_char_handling("a<b", "a", "<", "b") == "RAW"
+                and classify_char_handling("a&lt;b", "a", "<", "b") == "HTML_ENCODED"
+            )
     finally:
         server.shutdown()
         server.server_close()

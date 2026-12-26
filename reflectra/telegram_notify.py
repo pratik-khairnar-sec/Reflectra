@@ -23,6 +23,7 @@ from typing import Optional
 import requests
 
 from .config import is_valid_telegram_token, sanitize_telegram_chat_id, sanitize_telegram_token
+from .version import VERSION
 
 API_BASE = "https://api.telegram.org"
 
@@ -99,7 +100,7 @@ def build_summary_text(engine, plan_stats, target_label: str = "") -> str:
 
     safe_target = htmlmod.escape(target_label or "as configured")
     lines = [
-        "<b>Reflectra v8.0.0 scan complete</b>",
+        f"<b>Reflectra v{VERSION} scan complete</b>",
         f"Target: <code>{safe_target[:250]}</code>",
         "",
         f"CONFIRMED XSS: <b>{confirmed}</b>",

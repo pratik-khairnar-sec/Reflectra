@@ -1,13 +1,14 @@
 """
 reflectra.wizard
 -------------------
-Obsidian Pro rounded-box interactive setup wizard for Reflectra v8.0.0.
+Obsidian Pro rounded-box interactive setup wizard for Reflectra v8.1.0.
 Builds an argparse.Namespace equivalent to CLI flags with safe defaults.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 
 from . import config as cfgmod
 from .banner import C, _color_enabled, rounded_box
@@ -44,6 +45,20 @@ def _is_float(s: str) -> bool:
 
 def run_wizard(default_payload_file: str) -> argparse.Namespace:
     c = _c()
+    env_proxies = sorted(
+        k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+        if os.environ.get(k)
+    )
+    if env_proxies:
+        print()
+        print(rounded_box(
+            "ENVIRONMENT PROXY WARNING",
+            [
+                f"Detected active proxy env vars: {', '.join(env_proxies)}",
+                "HTTP probing & Chrome inherit HTTP(S)_PROXY (ALL_PROXY auto-isolated for Chrome).",
+            ],
+            color_border="38;5;221",
+        ))
     print()
     print(rounded_box(
         "STEP 1 :: TARGET & AUTHORIZED SCOPE",
@@ -73,6 +88,41 @@ def run_wizard(default_payload_file: str) -> argparse.Namespace:
     rate_limit = _ask("Global rate limit req/s (0 = unlimited)", "0")
     full_coverage = _ask_yn("Use full original payload coverage (slower, most thorough)?", default_yes=False)
     dry_run = _ask_yn("Dry-run plan only (0 HTTP/browser requests)?", default_yes=False)
+    no_browser = _ask_yn("Passive / probe only (skip launching Chrome)?", default_yes=False)
+    audit_headers = _ask_yn("Audit HTTP security headers, CSP & cookie flags?", default_yes=True)
+    audit_js = _ask_yn("Run passive JS DOM-sink & postMessage audit?", default_yes=True)
+    discover = _ask_yn("Discover same-origin links/forms/scripts?", default_yes=False)
+    crawl = _ask_yn("Crawl full website (same-origin BFS + JS routes + sitemaps)?", default_yes=False)
+    crawl_depth = -1
+    max_pages = 0
+    max_discovered = 0
+    crawl_threads = 4
+    no_js_mine = False
+    crawl_only = False
+    dedup_params = False
+    discover_meta = False
+    only_params = False
+    if crawl:
+        cd_raw = _ask("  Crawl depth (-1 = unlimited, 0 = seed only)", "-1")
+        try:
+            crawl_depth = int(cd_raw)
+        except ValueError:
+            crawl_depth = -1
+        mp_raw = _ask("  Max pages to crawl (0 = unlimited)", "0")
+        max_pages = int(mp_raw) if mp_raw.isdigit() else 0
+        md_raw = _ask("  Max discovered endpoints (0 = unlimited)", "0")
+        max_discovered = int(md_raw) if md_raw.isdigit() else 0
+        ct_raw = _ask("  Crawl worker threads", "4")
+        crawl_threads = max(1, min(16, int(ct_raw))) if ct_raw.isdigit() else 4
+        discover_meta = _ask_yn("  Include /robots.txt, /sitemap.xml & sitemap index?", default_yes=True)
+        mine_js_in = _ask_yn("  Mine inline & external JS files for hidden routes?", default_yes=True)
+        no_js_mine = not mine_js_in
+        dedup_params = _ask_yn("  Deduplicate duplicate parameter shapes?", default_yes=True)
+        crawl_only = _ask_yn("  Crawl only (list discovered URLs, skip scan)?", default_yes=False)
+        if not crawl_only:
+            include_all = _ask_yn("  Include ALL routes (bare pages too, not just ?params)?", default_yes=True)
+            only_params = not include_all
+    probe_encoding = _ask_yn("Run benign single-char encoding matrix on reflected params?", default_yes=False)
 
     print()
     print(rounded_box(
@@ -142,13 +192,37 @@ def run_wizard(default_payload_file: str) -> argparse.Namespace:
         openapi_base_url="",
         payload=default_payload_file,
         threads=int(threads) if threads.isdigit() else 5,
+        browsers=0,
         timeout=float(timeout) if _is_float(timeout) else 2.0,
+        wait=0.0,
+        no_browser=no_browser,
+        show_browser=False,
+        only_params=only_params,
+        no_query=False,
+        no_fragment=False,
+        no_ext=False,
+        params="",
         max_payloads_per_point=0,
+        all_payloads=False,
         no_context_filter=full_coverage,
         no_sink_probe=False,
         skip_unreflected=False,
+        audit_headers=audit_headers,
+        discover=discover,
+        discover_meta=discover_meta,
+        crawl=crawl,
+        crawl_depth=crawl_depth,
+        max_pages=max_pages,
+        crawl_threads=crawl_threads,
+        no_js_mine=no_js_mine,
+        crawl_only=crawl_only,
+        max_discovered=max_discovered,
+        dedup_params=dedup_params,
+        audit_js=audit_js,
+        probe_encoding=probe_encoding,
         cookie=cookie,
         header=[],
+        fixed_ua=None,
         insecure=False,
         proxy=proxy,
         blind_url=blind_url,
@@ -185,12 +259,18 @@ def run_wizard(default_payload_file: str) -> argparse.Namespace:
         audit_log=None,
         verify_audit=None,
         webhook_url=None,
+        discord_webhook=None,
         webhook_kind="slack",
         profile=None,
         save_profile=None,
         telegram_token=telegram_token,
         telegram_chat_id=telegram_chat,
+        setup_telegram=False,
+        no_telegram=False,
+        setup_discord=False,
+        no_discord=False,
         max_confirmed=max_confirmed,
+        keep_going=False,
         stop_on_first_confirmed=False,
         stop_target_on_confirm=stop_target,
         forget_telegram=False,

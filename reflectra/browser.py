@@ -29,13 +29,111 @@ detection semantics):
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
 from queue import Empty, Queue
 from typing import Optional
 from urllib.parse import urlsplit
+
+_DRIVER_INIT_LOCK = threading.Lock()
+_LOOPBACK_NO_PROXY = ("localhost", "127.0.0.1", "::1")
+_SKIP_CDP_HEADERS = frozenset({"host", "content-length", "cookie", "connection", "accept-encoding"})
+
+
+def normalize_chrome_proxy(proxy: Optional[str]) -> Optional[str]:
+    """Normalize proxy schemes unsupported by Chromium CLI/env (socks5h/socks4a)."""
+    if not proxy:
+        return None
+    p = proxy.strip()
+    low = p.lower()
+    if low.startswith("socks5h://"):
+        return "socks5://" + p[len("socks5h://"):]
+    if low.startswith("socks4a://"):
+        return "socks4://" + p[len("socks4a://"):]
+    return p
+
+
+def parse_extra_headers(headers: Optional[list[str]]) -> dict[str, str]:
+    """Parse 'Name: value' header lines, dropping headers managed by Chrome/cookie jar."""
+    parsed: dict[str, str] = {}
+    for line in headers or ():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        kn, vn = k.strip(), v.strip()
+        if kn and kn.lower() not in _SKIP_CDP_HEADERS:
+            parsed[kn] = vn
+    return parsed
+
+
+@contextlib.contextmanager
+def _chrome_proxy_env(explicit_proxy: Optional[str]):
+    """Keep Selenium loopback RPC off proxies and avoid Chromium mis-parsing ALL_PROXY=socks5h://."""
+    saved: dict[str, Optional[str]] = {}
+    proxy_override = normalize_chrome_proxy(explicit_proxy)
+    try:
+        # Save all proxy vars we may touch.
+        keys = ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy")
+        for k in keys:
+            saved[k] = os.environ.get(k)
+
+        # Ensure Selenium's Python urllib3 client never routes local chromedriver RPC via HTTP_PROXY.
+        for nk in ("NO_PROXY", "no_proxy"):
+            cur = [x.strip() for x in (os.environ.get(nk) or "").split(",") if x.strip()]
+            for lb in _LOOPBACK_NO_PROXY:
+                if lb not in cur:
+                    cur.append(lb)
+            os.environ[nk] = ",".join(cur)
+
+        has_http_proxy = any(os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"))
+        all_proxy_val = os.environ.get("ALL_PROXY") or os.environ.get("all_proxy") or ""
+        if all_proxy_val:
+            if not proxy_override and not has_http_proxy:
+                # Forward normalized ALL_PROXY via --proxy-server instead of letting Chromium strip the scheme.
+                proxy_override = normalize_chrome_proxy(all_proxy_val)
+            # Always strip ALL_PROXY/all_proxy during Chrome launch so Chromium never sends HTTP CONNECT to SOCKS5.
+            os.environ.pop("ALL_PROXY", None)
+            os.environ.pop("all_proxy", None)
+
+        yield proxy_override
+    finally:
+        for k, val in saved.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
+
+
+def _detect_neterror(driver) -> Optional[str]:
+    """Detect Chromium error pages even when driver.current_url keeps the target URL (Chrome 159+)."""
+    cur_url = ""
+    try:
+        cur_url = str(getattr(driver, "current_url", "") or "")
+    except Exception:  # noqa: BLE001
+        cur_url = ""
+    if cur_url.startswith("chrome-error://"):
+        return cur_url
+    try:
+        info = driver.execute_script(
+            "return {"
+            "  href: String((typeof location !== 'undefined' && location.href) || ''),"
+            "  isErr: !!(document.body && document.body.classList && document.body.classList.contains('neterror'))"
+            "         || !!document.getElementById('main-frame-error'),"
+            "  code: ((document.querySelector('.error-code') || {}).textContent || '').trim()"
+            "};"
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(info, dict):
+        href = str(info.get("href") or "")
+        code = str(info.get("code") or "")
+        if href.startswith("chrome-error://") or info.get("isErr"):
+            return f"{code} ({href or cur_url})".strip() if code else (href or cur_url or "chrome-error://")
+    return None
 
 from .models import Finding, FindingKind
 from .sinks import find_reachable_sinks
@@ -87,6 +185,9 @@ class DriverPool:
         cookies: Optional[dict] = None,
         insecure: bool = False,
         proxy: Optional[str] = None,
+        headless: bool = True,
+        max_browsers: int = 0,
+        extra_headers: Optional[list[str]] = None,
     ):
         self._pool: Queue = Queue()
         self._all_drivers: list = []
@@ -95,11 +196,16 @@ class DriverPool:
         self._cookies = cookies or {}
         self._insecure = insecure
         self._proxy = proxy
+        self._headless = headless
+        self._max_browsers = max(0, int(max_browsers or 0))
+        self._sem = threading.Semaphore(self._max_browsers) if self._max_browsers > 0 else None
+        self._extra_headers = parse_extra_headers(extra_headers)
 
     def _create_driver(self):
         webdriver, _, _, _, Options, Service, _, _, ChromeDriverManager = _load_selenium()
         options = Options()
-        options.add_argument("--headless=new")
+        if self._headless:
+            options.add_argument("--headless=new")
         options.add_argument("--no-sandbox")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-extensions")
@@ -108,14 +214,24 @@ class DriverPool:
         options.add_argument("--disable-gpu")
         if self._insecure:
             options.add_argument("--ignore-certificate-errors")
-        if self._proxy:
-            options.add_argument(f"--proxy-server={self._proxy}")
         options.page_load_strategy = "eager"
 
         logging.getLogger("WDM").setLevel(logging.ERROR)
-        service = Service(ChromeDriverManager().install())
-        driver = webdriver.Chrome(service=service, options=options)
-        driver.set_page_load_timeout(30)
+        # Serialize driver init so concurrent workers never race webdriver-manager cache writes or env vars.
+        with _DRIVER_INIT_LOCK:
+            with _chrome_proxy_env(self._proxy) as eff_proxy:
+                if eff_proxy:
+                    options.add_argument(f"--proxy-server={eff_proxy}")
+                service = Service(ChromeDriverManager().install())
+                driver = webdriver.Chrome(service=service, options=options)
+            driver.set_page_load_timeout(30)
+        if self._extra_headers:
+            try:
+                driver.execute_cdp_cmd("Network.enable", {})
+                driver.execute_cdp_cmd("Network.setExtraHTTPHeaders", {"headers": self._extra_headers})
+            except Exception as exc:  # noqa: BLE001
+                hdr_names = sorted(self._extra_headers.keys())
+                self._logger.warning(f"[!] Could not apply custom CDP headers {hdr_names} in Chrome: {type(exc).__name__}")
         with self._lock:
             self._all_drivers.append(driver)
         return driver
@@ -135,16 +251,25 @@ class DriverPool:
             pass
 
     def acquire(self, seed_url: Optional[str] = None):
+        if self._sem is not None:
+            self._sem.acquire()
         try:
             driver = self._pool.get_nowait()
         except Empty:
-            driver = self._create_driver()
-            if seed_url:
-                self._seed_cookies(driver, seed_url)
+            try:
+                driver = self._create_driver()
+                if seed_url:
+                    self._seed_cookies(driver, seed_url)
+            except Exception:
+                if self._sem is not None:
+                    self._sem.release()
+                raise
         return driver
 
     def release(self, driver) -> None:
         self._pool.put(driver)
+        if self._sem is not None:
+            self._sem.release()
 
     def shutdown(self) -> None:
         with self._lock:
@@ -214,14 +339,28 @@ class BrowserConfirmationEngine:
         jsonl_writer=None,
         audit_logger=None,
         tui=None,
+        headless: bool = True,
+        max_browsers: int = 0,
+        settle_wait: float = 0.0,
+        max_driver_failures: int = 3,
+        extra_headers: Optional[list[str]] = None,
     ):
         self.threads = max(1, threads)
         self.dialog_timeout = dialog_timeout
         self.logger = logger
         self._cookies = cookies or {}
+        self._extra_headers = parse_extra_headers(extra_headers)
         self._insecure = insecure
         self._proxy = proxy
-        self.driver_pool = DriverPool(logger, cookies=cookies, insecure=insecure, proxy=proxy)
+        self.settle_wait = max(0.0, float(settle_wait or 0.0))
+        self.max_driver_failures = max(1, int(max_driver_failures or 3))
+        self._consecutive_driver_failures = 0
+        self._driver_abort_logged = False
+        self.driver_pool = DriverPool(
+            logger, cookies=cookies, insecure=insecure, proxy=proxy,
+            headless=headless, max_browsers=max_browsers,
+            extra_headers=extra_headers,
+        )
         self.probe_sinks = probe_sinks
         self.verbose = verbose
         self.findings: list[Finding] = []
@@ -249,8 +388,8 @@ class BrowserConfirmationEngine:
 
     def confirm_one(self, task: Task) -> None:
         """Original per-payload confirmation logic (v1 _check_injection),
-        with opt-in v8.0.0 safety/resume/audit guards."""
-        if self.stop_on_first_confirmed and self._stop_event.is_set():
+        with opt-in v8.0.0/v8.1.0 safety/resume/audit/fail-fast guards."""
+        if self._stop_event.is_set():
             return
         if self.stop_target_on_confirm:
             with self._lock:
@@ -277,15 +416,39 @@ class BrowserConfirmationEngine:
 
         try:
             driver = self.driver_pool.acquire(seed_url=injected_url)
+            with self._lock:
+                self._consecutive_driver_failures = 0
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self.stats.total_errors += 1
+                self._consecutive_driver_failures += 1
+                streak = self._consecutive_driver_failures
+                already_aborted = self._driver_abort_logged
+                should_trip = streak >= self.max_driver_failures and not already_aborted
+                if should_trip:
+                    self._driver_abort_logged = True
+                    self._stop_event.set()
             if self.safety_budget is not None:
                 self.safety_budget.record_error()
             if self.circuit_breaker is not None:
                 self.circuit_breaker.record_failure(injected_url)
-            self.logger.error(f"[!] Could not acquire browser driver for {injected_url}: {exc}")
-            self._record(FindingKind.ERROR, task, injected_url, detail=f"driver acquisition failed: {exc}")
+            if already_aborted:
+                return
+            short_exc = str(exc).splitlines()[0][:220]
+            if should_trip:
+                env_proxies = sorted(
+                    k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+                    if os.environ.get(k)
+                )
+                hint = f" Active proxy env vars: {env_proxies}." if env_proxies else ""
+                self.logger.error(
+                    f"[!] Driver acquisition failed {streak}x consecutively -- aborting browser confirmation "
+                    f"to avoid error spam. Last error: {short_exc}.{hint} "
+                    f"Run `reflectra --doctor` or use `--no-browser` for passive-only checks."
+                )
+            else:
+                self.logger.error(f"[!] Could not acquire browser driver: {short_exc}")
+            self._record(FindingKind.ERROR, task, injected_url, detail=f"driver acquisition failed: {short_exc}")
             return
 
         _, TimeoutException, UnexpectedAlertPresentException, WebDriverException, _, _, EC, WebDriverWait, _ = _load_selenium()
@@ -293,6 +456,8 @@ class BrowserConfirmationEngine:
         try:
             try:
                 driver.get(injected_url)
+                if self.settle_wait > 0:
+                    time.sleep(self.settle_wait)
                 with self._lock:
                     self.stats.total_requests += 1
 
@@ -305,20 +470,16 @@ class BrowserConfirmationEngine:
                     self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
                     return
                 except TimeoutException:
-                    # Only inspect current_url AFTER alert wait expires so active JS alerts are never dismissed.
-                    cur_url = ""
-                    try:
-                        cur_url = str(getattr(driver, "current_url", "") or "")
-                    except Exception:  # noqa: BLE001
-                        cur_url = ""
-                    if cur_url.startswith("chrome-error://"):
+                    # Only inspect error state AFTER alert wait expires so active JS alerts are never dismissed.
+                    net_err = _detect_neterror(driver)
+                    if net_err:
                         with self._lock:
                             self.stats.total_errors += 1
                         if self.safety_budget is not None:
                             self.safety_budget.record_error()
                         if self.circuit_breaker is not None:
                             self.circuit_breaker.record_failure(injected_url)
-                        self._record(FindingKind.ERROR, task, injected_url, detail=f"navigation error page ({cur_url})", task_key=task_key)
+                        self._record(FindingKind.ERROR, task, injected_url, detail=f"navigation error page ({net_err})", task_key=task_key)
                         return
 
             except UnexpectedAlertPresentException:
@@ -386,7 +547,17 @@ class BrowserConfirmationEngine:
             dialog_text=dialog_text,
             detail=detail,
         )
+        count = 0
         with self._lock:
+            if kind == FindingKind.CONFIRMED_XSS:
+                if self.max_confirmed is not None and self._confirmed_count >= self.max_confirmed:
+                    return
+                if self.stop_target_on_confirm and task.point.base_url in self._stopped_targets:
+                    return
+                self._confirmed_count += 1
+                count = self._confirmed_count
+                if self.stop_target_on_confirm:
+                    self._stopped_targets.add(task.point.base_url)
             self.findings.append(finding)
 
         if self.jsonl_writer is not None:
@@ -425,11 +596,6 @@ class BrowserConfirmationEngine:
                 pass
 
         if kind == FindingKind.CONFIRMED_XSS:
-            with self._lock:
-                self._confirmed_count += 1
-                count = self._confirmed_count
-                if self.stop_target_on_confirm:
-                    self._stopped_targets.add(task.point.base_url)
             self.logger.info(f"[+] CONFIRMED [{task.context}] {injected_url} (dialog: {dialog_text!r})")
             if self.max_confirmed is not None and count >= self.max_confirmed:
                 self.logger.info(f"[i] Reached {count}/{self.max_confirmed} confirmed XSS -- stopping scan.")
@@ -455,7 +621,7 @@ class BrowserConfirmationEngine:
                         with self._lock:
                             self.stats.total_errors += 1
                         self.logger.debug(f"[!] Worker error: {exc}")
-                    if (self.stop_on_first_confirmed or self.safety_budget is not None) and self._stop_event.is_set():
+                    if self._stop_event.is_set():
                         cancelled = sum(1 for f in futures if f.cancel())
                         if cancelled:
                             self.logger.info(f"[i] Stop condition reached: cancelled {cancelled} pending task(s).")
@@ -476,6 +642,8 @@ class BrowserConfirmationEngine:
             session.proxies.update({"http": self._proxy, "https": self._proxy})
         if self._cookies:
             session.cookies.update(self._cookies)
+        if self._extra_headers:
+            session.headers.update(self._extra_headers)
 
         for point in points:
             for payload in blind_payloads:

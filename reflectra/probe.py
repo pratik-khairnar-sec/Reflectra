@@ -14,6 +14,8 @@ import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
+from urllib.parse import urlsplit
+
 from .context import classify_reflection, make_marker
 from .models import ProbeState, ReflectionResult
 from .urltools import ParamPoint, injection_points
@@ -31,6 +33,7 @@ def build_session(
     headers: Optional[list[str]],
     insecure: bool,
     proxy: Optional[str] = None,
+    fixed_ua: Optional[str] = None,
 ) -> requests.Session:
     session = requests.Session()
     session.verify = not insecure
@@ -53,11 +56,24 @@ def build_session(
             k, v = h.split(":", 1)
             session.headers[k.strip()] = v.strip()
 
-    session.headers.setdefault(
-        "User-Agent",
-        f"Reflectra/{VERSION} (+https://github.com/pratik-khairnar-sec/Reflectra; authorized-security-testing)",
-    )
+    if fixed_ua:
+        session.headers["User-Agent"] = fixed_ua
+    else:
+        session.headers.setdefault(
+            "User-Agent",
+            f"Reflectra/{VERSION} (+https://github.com/pratik-khairnar-sec/Reflectra; authorized-security-testing)",
+        )
     return session
+
+
+def _extract_raw_set_cookies(resp: requests.Response) -> list[str]:
+    raw_headers = getattr(getattr(resp, "raw", None), "headers", None)
+    if raw_headers is not None and hasattr(raw_headers, "getlist"):
+        return list(raw_headers.getlist("Set-Cookie"))
+    if raw_headers is not None and hasattr(raw_headers, "get_all"):
+        return list(raw_headers.get_all("Set-Cookie") or [])
+    val = resp.headers.get("Set-Cookie")
+    return [val] if val else []
 
 
 def probe_target(
@@ -68,13 +84,20 @@ def probe_target(
     rate_limiter=None,
     safety_budget=None,
     circuit_breaker=None,
+    page_snapshots: Optional[dict] = None,
+    point_kwargs: Optional[dict] = None,
 ) -> list[ProbeResult]:
     """Probe every injection point on `url`. Always returns exactly one
     ProbeResult per point, including points where the probe request itself
-    failed -- callers must inspect `.reflection.state`."""
-    results: list[ProbeResult] = []
+    failed -- callers must inspect `.reflection.state`.
 
-    for point in injection_points(url):
+    When `page_snapshots` is supplied, stores one passive snapshot per `url`
+    (headers, Set-Cookie list, body, has_reflection) to feed v8.1.0 passive
+    analyzers without duplicate HTTP requests."""
+    results: list[ProbeResult] = []
+    pts = injection_points(url, **(point_kwargs or {}))
+
+    for point in pts:
         if circuit_breaker is not None and not circuit_breaker.allow(url):
             results.append(ProbeResult(point, ReflectionResult("", ProbeState.CONNECTION_ERROR, detail="circuit_open")))
             continue
@@ -130,6 +153,25 @@ def probe_target(
         if circuit_breaker is not None:
             circuit_breaker.record_success(url)
         reflection = classify_reflection(resp.text, marker)
+        if page_snapshots is not None:
+            snap = page_snapshots.get(url)
+            if snap is None:
+                orig_sp = urlsplit(url)
+                resp_sp = urlsplit(resp.url or url)
+                same_endpoint = (
+                    (orig_sp.scheme.lower(), orig_sp.netloc.lower(), orig_sp.path)
+                    == (resp_sp.scheme.lower(), resp_sp.netloc.lower(), resp_sp.path)
+                )
+                clean_snap_url = url if same_endpoint else (resp.url or url)
+                page_snapshots[url] = {
+                    "url": clean_snap_url,
+                    "headers": dict(resp.headers),
+                    "set_cookies": _extract_raw_set_cookies(resp),
+                    "body": resp.text,
+                    "has_reflection": bool(reflection.reflected),
+                }
+            elif reflection.reflected:
+                snap["has_reflection"] = True
         results.append(ProbeResult(point, reflection))
 
     return results

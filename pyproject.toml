@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reflectra"
-version = "8.0.0"
+version = "8.1.0"
 description = "Context-Aware XSS Scanner with Browser Dialog Confirmation, ScopeGuard & Enterprise Reporting"
 readme = "README.md"
 authors = [

@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Reflectra v8.0.0 — Context-Aware XSS Scanner &amp; Enterprise Governance</title>
-<meta name="description" content="Reflectra v8.0.0: context-aware XSS detection with lazy headless Chrome confirmation, ScopeGuard, safety budgets, atomic checkpoint/resume, hash-chained audit logs, and 7 redacted report exporters.">
-<meta property="og:title" content="Reflectra v8.0.0 — Context-Aware XSS Scanner">
-<meta property="og:description" content="64 CLI Flags · 7 Exporters · 2,605 Payloads · ScopeGuard · Hash-Chained Audit Log">
+<title>Reflectra v8.1.0 — Context-Aware XSS Scanner, Unlimited BFS Crawler &amp; VAPT Reporting</title>
+<meta name="description" content="Reflectra v8.1.0: context-aware XSS detection, unlimited same-origin BFS crawling, JS route mining, passive header/JS/encoding audits, proxy-hardened Chrome confirmation, and full VAPT HTML/SARIF/JUnit/JSONL/MD reports.">
+<meta property="og:title" content="Reflectra v8.1.0 — Context-Aware XSS Scanner">
+<meta property="og:description" content="94 CLI Options (113 Flags) · Unlimited BFS Crawler · 7 Exporters · Full VAPT HTML Report · ScopeGuard">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://pratik-khairnar-sec.github.io/Reflectra/">
 <meta property="og:image" content="https://raw.githubusercontent.com/pratik-khairnar-sec/Reflectra/main/assets/reflectra-banner.svg">
@@ -103,7 +103,7 @@ footer a { color: var(--cyan); text-decoration: none; }
   <div class="container nav-in">
     <a href="#" class="brand">
       <span class="brand-name">REFLECTRA</span>
-      <span class="ver">v8.0.0</span>
+      <span class="ver">v8.1.0</span>
     </a>
     <ul class="nav-links">
       <li><a href="#features">Modules</a></li>
@@ -119,28 +119,28 @@ footer a { color: var(--cyan); text-decoration: none; }
 <header class="hero">
   <div class="container">
     <div class="pills">
-      <span class="pill p-teal">v8.0.0 STABLE</span>
+      <span class="pill p-teal">v8.1.0 STABLE</span>
       <span class="pill p-violet">@pratikkhairnarsec</span>
-      <span class="pill p-em">SCOPE &amp; AUDIT HARDENED</span>
+      <span class="pill p-em">CRAWLER &amp; VAPT HARDENED</span>
     </div>
-    <h1>Reflectra <span class="grad">v8.0.0</span><br>Context-Aware XSS Scanner</h1>
-    <p class="lead">Explicit HTTP reflection probing, fallback-safe planning, lazy headless Chrome dialog confirmation, <code>ScopeGuard</code>, safety budgets, SHA-256 hash-chained audit logs, and 7 redacted report exporters.</p>
+    <h1>Reflectra <span class="grad">v8.1.0</span><br>Context-Aware XSS Scanner</h1>
+    <p class="lead">Unlimited same-origin BFS crawling (HTML + JS routes + recursive sitemaps), passive header/JS/encoding audits, proxy-hardened Chrome confirmation with CDP headers, <code>ScopeGuard</code>, and full VAPT &amp; Bug Bounty HTML reports.</p>
     <div class="ctas">
       <a href="#cli-builder" class="btn-p">Open CLI Builder</a>
-      <a href="https://github.com/pratik-khairnar-sec/Reflectra/releases/tag/v8.0.0" class="btn-g" target="_blank" rel="noopener">v8.0.0 Release</a>
-      <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/CLI_REFERENCE.md" class="btn-g" target="_blank" rel="noopener">CLI Reference (64 Flags)</a>
+      <a href="https://github.com/pratik-khairnar-sec/Reflectra/releases/tag/v8.1.0" class="btn-g" target="_blank" rel="noopener">v8.1.0 Release</a>
+      <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/CLI_REFERENCE.md" class="btn-g" target="_blank" rel="noopener">CLI Reference (94 Options)</a>
     </div>
     <div class="clone">
       <code id="cloneCmd">git clone https://github.com/pratik-khairnar-sec/Reflectra.git</code>
       <button class="cbtn" id="cloneBtn" onclick="copyEl('cloneCmd','cloneBtn','Copy')">Copy</button>
     </div>
     <div class="kpis">
-      <div class="kpi"><small>CLI Flags</small><strong style="color:var(--cyan);">64 Flags</strong></div>
+      <div class="kpi"><small>CLI Options</small><strong style="color:var(--cyan);">94 (113 Flags)</strong></div>
       <div class="kpi"><small>Exporters</small><strong style="color:var(--teal);">7 Formats</strong></div>
       <div class="kpi"><small>Catalog</small><strong style="color:var(--violet);">2,605 Entries</strong></div>
-      <div class="kpi"><small>Browser Deps</small><strong style="color:var(--emerald);">Lazy Loaded</strong></div>
-      <div class="kpi"><small>WSL2 Suite</small><strong style="color:#6EE7B7;">60/60 PASS</strong></div>
-      <div class="kpi"><small>Governance</small><strong style="color:var(--amber);">Hash-Chained</strong></div>
+      <div class="kpi"><small>Crawler</small><strong style="color:var(--emerald);">Unlimited BFS</strong></div>
+      <div class="kpi"><small>WSL2 Suite</small><strong style="color:#6EE7B7;">88/88 PASS</strong></div>
+      <div class="kpi"><small>Self-Test</small><strong style="color:var(--amber);">8/8 PASS</strong></div>
     </div>
   </div>
 </header>
@@ -185,8 +185,8 @@ footer a { color: var(--cyan); text-decoration: none; }
   <div class="container">
     <div class="sec-h">
       <div class="sec-tag">Verified Command Generator</div>
-      <h2>Build a Reflectra v8.0.0 Command</h2>
-      <p>Every flag maps directly to <code>reflectra.cli.build_arg_parser()</code> (<code>64</code> verified flags).</p>
+      <h2>Build a Reflectra v8.1.0 Command</h2>
+      <p>Every flag maps directly to <code>reflectra.cli.build_arg_parser()</code> (<code>94</code> options / <code>113</code> flags &amp; aliases).</p>
     </div>
     <div class="panel">
       <div class="grid-3">
@@ -242,10 +242,10 @@ footer a { color: var(--cyan); text-decoration: none; }
       <table>
         <thead><tr><th>Layer</th><th>Environment</th><th>Result</th></tr></thead>
         <tbody>
-          <tr><td><strong>Full Offline &amp; Probe Suite</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">60/60 PASS</td></tr>
-          <tr><td><strong>v8 Suite (No Selenium, <code>cp1252</code>)</strong></td><td>Windows (Python <code>3.14.7</code>)</td><td style="color:var(--emerald);font-weight:700;">15/15 PASS · --doctor OK · --self-test 4/4</td></tr>
+          <tr><td><strong>Full Test Suite (incl. Chrome 159)</strong></td><td>WSL2 Kali (Python <code>3.14.11</code>)</td><td style="color:var(--emerald);font-weight:700;">88/88 PASS</td></tr>
+          <tr><td><strong>Offline Self-Test</strong></td><td>WSL2 Kali (<code>127.0.0.1:0</code>)</td><td style="color:var(--emerald);font-weight:700;">8/8 PASS · --doctor OK</td></tr>
           <tr><td><strong>GitHub Actions CI (9 Jobs)</strong></td><td><code>ubuntu-latest</code> (<code>3.10–3.13</code>) + <code>windows-latest</code> (<code>3.9–3.13</code>)</td><td><a href="https://github.com/pratik-khairnar-sec/Reflectra/actions/workflows/ci.yml" target="_blank" rel="noopener" style="color:var(--cyan);">Live CI Workflow</a></td></tr>
-          <tr><td><strong>GHCR Container Image</strong></td><td><code>ghcr.io/pratik-khairnar-sec/reflectra:8.0.0</code></td><td>Non-root <code>uid 10001</code> (probe, dry-run, audit, CI)</td></tr>
+          <tr><td><strong>GHCR Container Image</strong></td><td><code>ghcr.io/pratik-khairnar-sec/reflectra:8.1.0</code></td><td>Non-root <code>uid 10001</code> (probe, crawl, dry-run, audit, CI)</td></tr>
         </tbody>
       </table>
     </div>
@@ -260,7 +260,7 @@ footer a { color: var(--cyan); text-decoration: none; }
     <p>Created by <strong><a href="https://github.com/pratik-khairnar-sec" target="_blank" rel="noopener">Pratik Sanjay Khairnar (@pratikkhairnarsec)</a></strong> · MIT License</p>
     <div class="flinks">
       <a href="https://github.com/pratik-khairnar-sec/Reflectra" target="_blank" rel="noopener">Repository</a>
-      <a href="https://github.com/pratik-khairnar-sec/Reflectra/releases/tag/v8.0.0" target="_blank" rel="noopener">v8.0.0 Release</a>
+      <a href="https://github.com/pratik-khairnar-sec/Reflectra/releases/tag/v8.1.0" target="_blank" rel="noopener">v8.1.0 Release</a>
       <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
       <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/docs/CLI_REFERENCE.md" target="_blank" rel="noopener">CLI Reference</a>
       <a href="https://github.com/pratik-khairnar-sec/Reflectra/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>

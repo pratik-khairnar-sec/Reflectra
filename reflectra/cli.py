@@ -1,9 +1,9 @@
 """
-Reflectra v8.0.0 CLI Entrypoint
+Reflectra v8.1.0 CLI Entrypoint
 ===============================
 Context-Aware XSS Scanner with ScopeGuard, safety budgets, checkpoint/resume,
-tamper-evident audit logs, redacted SARIF/JUnit/JSONL/Markdown exporters,
-importers, diagnostics, and Obsidian Pro UI.
+tamper-evident audit logs, passive security-header/JS/discovery/encoding
+analyzers, redacted SARIF/JUnit/JSONL/Markdown exporters, and Obsidian Pro UI.
 
 Author: Pratik Sanjay Khairnar (@pratikkhairnarsec)
 GitHub: https://github.com/pratik-khairnar-sec/Reflectra
@@ -20,10 +20,14 @@ import sys
 
 from reflectra import config as cfgmod
 from reflectra import naming, telegram_notify
+from reflectra.audit_headers import audit_response_headers
 from reflectra.banner import print_banner, print_finding_live, print_results_table, print_summary_block
 from reflectra.blind import build_blind_payloads
 from reflectra.browser import BrowserConfirmationEngine
+from reflectra.discovery import crawl_site, dedup_endpoints_by_signature, discover_meta_endpoints, extract_page_artifacts
+from reflectra.encoding_probe import probe_encoding_matrix
 from reflectra.engine import brute_force_probe_results
+from reflectra.js_audit import audit_html_for_js_leads, audit_js_source
 from reflectra.enterprise import (
     AuditLogger,
     CheckpointStore,
@@ -50,9 +54,9 @@ from reflectra.enterprise import (
 from reflectra.hacker_report import write_hacker_report
 from reflectra.models import FindingKind
 from reflectra.planner import plan_tasks
-from reflectra.probe import build_session, probe_target
+from reflectra.probe import _extract_raw_set_cookies, build_session, probe_target
 from reflectra.report import write_report
-from reflectra.urltools import injection_points
+from reflectra.urltools import injection_points, is_static_asset_url
 from reflectra.version import VERSION
 from reflectra.wizard import run_wizard
 
@@ -166,42 +170,72 @@ def mask_secret(value: str) -> str:
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="reflectra",
-        description="Reflectra v8.0.0 - context-aware XSS scanner with browser confirmation & enterprise governance",
+        description=f"Reflectra v{VERSION} - context-aware XSS scanner with passive analyzers & enterprise governance",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     tgt = p.add_argument_group("target selection & importers")
     tgt.add_argument("-u", "--url", help="Single target URL to scan")
-    tgt.add_argument("-f", "--file", help="File containing one target URL per line (use '-' for stdin)")
+    tgt.add_argument("-f", "--file", "-l", "--list", dest="file", help="File containing one target URL per line (use '-' for stdin)")
     tgt.add_argument("-r", "--request", help="Import raw HTTP request file (Burp Suite / OWASP ZAP format)")
     tgt.add_argument("--request-scheme", choices=["http", "https"], default="https", help="Scheme for relative -r paths")
     tgt.add_argument("--from-har", help="Import HTTP/HTTPS target URLs from a .har capture")
     tgt.add_argument("--from-openapi", help="Import endpoints from an OpenAPI 3.x / Swagger 2.0 JSON spec (YAML needs PyYAML)")
     tgt.add_argument("--openapi-base-url", default="", help="Override server base URL for --from-openapi")
 
-    scan = p.add_argument_group("scan options")
+    ana = p.add_argument_group("passive & benign v8.1.0 analyzers (opt-in)")
+    ana.add_argument("--audit-headers", action="store_true", help="Passive CSP, nosniff, XFO, HSTS, Referrer-Policy & Set-Cookie flag audit")
+    ana.add_argument("--discover", action="store_true", help="Passively extract same-origin links/forms/scripts within ScopeGuard")
+    ana.add_argument("--discover-meta", action="store_true", help="Passively inspect same-origin /robots.txt and /sitemap.xml")
+    ana.add_argument("--crawl", action="store_true", help="Advanced GET-only same-origin BFS crawl (HTML + JS routes + sitemaps + POST inventory) within ScopeGuard")
+    ana.add_argument("--crawl-depth", type=int, default=-1, help="Max BFS link depth for --crawl (-1 = unlimited, 0 = seed only)")
+    ana.add_argument("--max-pages", type=int, default=0, help="Max HTML pages fetched during --crawl (0 = unlimited)")
+    ana.add_argument("--crawl-threads", type=int, default=4, help="Concurrent HTTP worker threads for --crawl (1..16)")
+    ana.add_argument("--no-js-mine", action="store_true", help="Disable mining inline/external JS files for routes during --crawl")
+    ana.add_argument("--crawl-only", action="store_true", help="Run --crawl and report discovered endpoints without probing/browser confirmation")
+    ana.add_argument("--max-discovered", type=int, default=0, help="Cap discovered URLs/scripts per target (0 = unlimited)")
+    ana.add_argument("--dedup-params", action="store_true", help="Deduplicate URLs sharing the same path and sorted query-param shape")
+    ana.add_argument("--audit-js", "--dom", "--postmessage", dest="audit_js", action="store_true",
+                     help="Passive static JS/HTML audit (DOM sinks, raw-HTML directives, postMessage .origin)")
+    ana.add_argument("--probe-encoding", action="store_true",
+                     help="Benign single-char (<,>,\",',/,\\) output-encoding matrix on reflected params")
+
+    scan = p.add_argument_group("scan options & point filters")
     scan.add_argument("-p", "--payload", default=DEFAULT_PAYLOAD_FILE,
                       help="Payload file path, or a single literal payload string")
     scan.add_argument("-t", "--threads", type=int, default=5, help="Concurrent browser worker threads")
+    scan.add_argument("-b", "--browsers", type=int, default=0, help="Cap Chrome WebDriver pool size separately from -t (0=match threads)")
     scan.add_argument("--timeout", type=float, default=2.0, help="Seconds to wait for a JS dialog")
+    scan.add_argument("--wait", type=float, default=0.0, help="Extra settle wait (seconds) after page load before checking DOM/dialog")
+    scan.add_argument("--no-browser", action="store_true", help="Run HTTP probe & passive/benign analyzers only (skip Chrome)")
+    scan.add_argument("--show-browser", action="store_true", help="Show visible Chrome window instead of headless mode")
+    scan.add_argument("--only-params", action="store_true", help="Only test URLs with existing query/fragment params (skip synthetic ?test=)")
+    scan.add_argument("--no-query", action="store_true", help="Skip query-string injection points")
+    scan.add_argument("--no-fragment", action="store_true", help="Skip URL fragment injection points")
+    scan.add_argument("--no-ext", action="store_true", help="Skip static asset extensions (.png, .css, .js, .pdf, etc.)")
+    scan.add_argument("--params", default="", help="Comma-separated known query param names to include on target URLs")
     scan.add_argument("--max-payloads-per-point", type=int, default=0,
                       help="Cap payloads tried per injection point (0 = no cap)")
-    scan.add_argument("--no-context-filter", action="store_true",
+    scan.add_argument("--all-payloads", action="store_true", help="Explicitly disable any profile payload cap")
+    scan.add_argument("--no-context-filter", "--no-filter", dest="no_context_filter", action="store_true",
                       help="Skip phase-1 reflection probing; run full payload list against every point")
     scan.add_argument("--no-sink-probe", action="store_true", help="Disable DOM-sink static analysis on non-firing payloads")
     scan.add_argument("--skip-unreflected", action="store_true",
                       help="Skip sampling unreflected params (faster, may miss pure DOM XSS)")
     scan.add_argument("--max-confirmed", type=int, default=None,
                       help="Stop scanning after N CONFIRMED XSS findings")
+    scan.add_argument("--keep-going", action="store_true", help="Explicitly override any profile --max-confirmed stop cap")
     scan.add_argument("--stop-on-first-confirmed", action="store_true",
                       help="Shorthand for --max-confirmed 1")
     scan.add_argument("--stop-target-on-confirm", action="store_true",
                       help="Skip remaining payloads for a confirmed URL while continuing other targets")
 
     safe = p.add_argument_group("scope, pacing & safety budgets")
-    safe.add_argument("--allow-scope", action="append", default=[], help="Allow host/wildcard/CIDR rule (repeatable)")
+    safe.add_argument("--allow-scope", "--scope", dest="allow_scope", action="append", default=[],
+                      help="Allow host/wildcard/CIDR rule (repeatable)")
     safe.add_argument("--deny-scope", action="append", default=[], help="Deny rule taking precedence over allow (repeatable)")
     safe.add_argument("--scope-file", help="Scope rules file (prefix deny lines with '!')")
-    safe.add_argument("--rate-limit", type=float, default=0.0, help="Global max requests/second across workers (0=unlimited)")
+    safe.add_argument("--rate-limit", "--rps", dest="rate_limit", type=float, default=0.0,
+                      help="Global max requests/second across workers (0=unlimited)")
     safe.add_argument("--delay", type=float, default=0.0, help="Fixed sleep seconds before each request")
     safe.add_argument("--jitter", type=float, default=0.0, help="Random jitter [0, JITTER] added to --delay")
     safe.add_argument("--max-requests", type=int, default=0, help="Global hard cap on HTTP/browser requests (0=unlimited)")
@@ -211,7 +245,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     safe.add_argument("--circuit-cooldown", type=float, default=30.0, help="Circuit breaker cooldown seconds")
 
     res = p.add_argument_group("checkpoint, profiles & audit")
-    res.add_argument("--checkpoint", help="Path to atomic JSON checkpoint file")
+    res.add_argument("--checkpoint", "--state", dest="checkpoint", help="Path to atomic JSON checkpoint file")
     res.add_argument("--resume", action="store_true", help="Resume from --checkpoint (verifies SHA-256 scan signature)")
     res.add_argument("--audit-log", help="Append SHA-256 hash-chained redacted audit JSONL entries")
     res.add_argument("--verify-audit", help="Verify hash-chain integrity of an audit JSONL file and exit")
@@ -219,8 +253,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     res.add_argument("--save-profile", help="Save safe tuning defaults (never cookies/tokens) to profile name")
 
     auth = p.add_argument_group("authentication & proxy")
-    auth.add_argument("--cookie", help="Cookie header string, e.g. \"session=abc; role=user\"")
-    auth.add_argument("--header", action="append", default=[], help="Extra header 'Name: value', repeatable")
+    auth.add_argument("-c", "--cookie", dest="cookie", help="Cookie header string, e.g. \"session=abc; role=user\"")
+    auth.add_argument("-H", "--header", dest="header", action="append", default=[], help="Extra header 'Name: value', repeatable")
+    auth.add_argument("--fixed-ua", nargs="?", const="auto", default=None,
+                      help="Use a fixed User-Agent (bare = Reflectra honest UA, or pass custom string)")
     auth.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification")
     auth.add_argument("--proxy", help="Route HTTP & browser requests through proxy, e.g. http://127.0.0.1:8080")
 
@@ -252,8 +288,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     tg = p.add_argument_group("notifications")
     tg.add_argument("--telegram-token", help="Telegram bot token (saved locally at 0600)")
     tg.add_argument("--telegram-chat-id", help="Telegram chat/channel ID")
+    tg.add_argument("--setup-telegram", action="store_true", help="Interactively save Telegram bot credentials (0600) and exit")
+    tg.add_argument("--no-telegram", action="store_true", help="Disable saved Telegram notification delivery for this run")
     tg.add_argument("--forget-telegram", action="store_true", help="Delete saved Telegram credentials and exit")
     tg.add_argument("--webhook-url", help="Slack/Discord/Teams webhook URL (no cookies/headers sent)")
+    tg.add_argument("--discord-webhook", help="Discord webhook URL (shorthand for --webhook-url + --webhook-kind discord)")
+    tg.add_argument("--setup-discord", action="store_true", help="Interactively save Discord webhook URL (0600) and exit")
+    tg.add_argument("--no-discord", action="store_true", help="Disable Discord/webhook notification delivery for this run")
     tg.add_argument("--webhook-kind", choices=["slack", "discord", "teams"], default="slack", help="Webhook payload format")
 
     wiz = p.add_argument_group("interactive mode")
@@ -285,9 +326,9 @@ def deliver_results(engine, plan_stats, args, logger, target_label: str, audit_l
     ext = os.path.splitext(report_path)[1].lower()
     if ext in (".html", ".htm") and args.report_style == "hacker":
         write_hacker_report(engine, plan_stats, report_path, target_label)
+        logger.info(f"[i] Report saved to {report_path}" + (" (auto-named)" if auto_named else ""))
     else:
         write_report(engine, report_path, logger, plan_stats)
-    logger.info(f"[i] Report saved to {report_path}" + (" (auto-named)" if auto_named else ""))
 
     if getattr(args, "sarif_report", None):
         export_sarif(engine.findings, args.sarif_report)
@@ -311,12 +352,22 @@ def deliver_results(engine, plan_stats, args, logger, target_label: str, audit_l
             "confirmed": confirmed, "sink_leads": leads, "errors": errors, "requests": engine.stats.total_requests,
         })
 
-    if getattr(args, "webhook_url", None):
-        ok_wh = send_webhook_notification(
-            args.webhook_url, getattr(args, "webhook_kind", "slack"),
-            confirmed, leads, errors, target_label,
+    if not getattr(args, "no_discord", False):
+        webhook_url = getattr(args, "discord_webhook", None) or getattr(args, "webhook_url", None) or cfgmod.get_discord_webhook()
+        webhook_kind = (
+            "discord"
+            if (getattr(args, "discord_webhook", None) or (not getattr(args, "webhook_url", None) and webhook_url))
+            else getattr(args, "webhook_kind", "slack")
         )
-        logger.info(f"[i] Webhook ({args.webhook_kind}): {'delivered' if ok_wh else 'failed'}")
+        if webhook_url:
+            ok_wh = send_webhook_notification(
+                webhook_url, webhook_kind,
+                confirmed, leads, errors, target_label,
+            )
+            logger.info(f"[i] Webhook ({webhook_kind}): {'delivered' if ok_wh else 'failed'}")
+
+    if getattr(args, "no_telegram", False):
+        return
 
     telegram_token = cfgmod.sanitize_telegram_token(args.telegram_token) if args.telegram_token else None
     telegram_chat = cfgmod.sanitize_telegram_chat_id(args.telegram_chat_id) if args.telegram_chat_id else None
@@ -353,6 +404,25 @@ def main(argv: list[str] | None = None) -> int:
         args = run_wizard(DEFAULT_PAYLOAD_FILE)
     else:
         args = parser.parse_args(raw_args)
+
+    if getattr(args, "setup_telegram", False):
+        t_in = cfgmod.sanitize_telegram_token(input("Telegram bot token (from @BotFather): ").strip())
+        c_in = cfgmod.sanitize_telegram_chat_id(input("Telegram chat ID: ").strip())
+        if t_in and c_in and cfgmod.is_valid_telegram_token(t_in):
+            cfgmod.save_telegram_creds(t_in, c_in)
+            print(f"Saved Telegram credentials to {cfgmod.config_path_display()}.")
+            return 0
+        print("Invalid Telegram token format or empty chat ID.")
+        return 1
+
+    if getattr(args, "setup_discord", False):
+        wh_in = input("Discord webhook URL: ").strip()
+        if wh_in.startswith(("https://", "http://")):
+            cfgmod.save_discord_webhook(wh_in)
+            print(f"Saved Discord webhook to {cfgmod.config_path_display()}.")
+            return 0
+        print("Invalid webhook URL (must start with http:// or https://).")
+        return 1
 
     if getattr(args, "plain", False) or getattr(args, "no_color", False):
         os.environ["NO_COLOR"] = "1"
@@ -422,9 +492,30 @@ def main(argv: list[str] | None = None) -> int:
         for bt, reason in blocked_targets:
             logger.warning(f"[scope] SKIPPED {bt} ({reason})")
 
+    if getattr(args, "no_ext", False):
+        before = len(allowed_targets)
+        allowed_targets = [u for u in allowed_targets if not is_static_asset_url(u)]
+        dropped_ext = before - len(allowed_targets)
+        if dropped_ext:
+            logger.info(f"[i] --no-ext skipped {dropped_ext} static asset URL(s)")
+
+    if getattr(args, "dedup_params", False):
+        allowed_targets, dropped_dup = dedup_endpoints_by_signature(allowed_targets)
+        if dropped_dup:
+            logger.info(f"[i] --dedup-params collapsed {dropped_dup} duplicate parameter-shape URL(s)")
+
+    custom_params = [x.strip() for x in (getattr(args, "params", "") or "").split(",") if x.strip()]
+    point_kwargs = {
+        "only_params": bool(getattr(args, "only_params", False)),
+        "skip_query": bool(getattr(args, "no_query", False)),
+        "skip_fragment": bool(getattr(args, "no_fragment", False)),
+        "custom_params": custom_params or None,
+    }
+
     if getattr(args, "dry_run", False):
-        total_points = sum(len(injection_points(u)) for u in allowed_targets)
-        cap = args.max_payloads_per_point or len(payloads)
+        total_points = sum(len(injection_points(u, **point_kwargs)) for u in allowed_targets)
+        cap = 0 if getattr(args, "all_payloads", False) else (args.max_payloads_per_point or len(payloads))
+        cap = cap or len(payloads)
         plan = {
             "version": VERSION,
             "dry_run": True,
@@ -436,6 +527,11 @@ def main(argv: list[str] | None = None) -> int:
             "payloads_loaded": len(payloads),
             "max_requests_estimate": total_points * (min(len(payloads), cap) + (0 if args.no_context_filter else 1)),
             "scope_active": scope_guard.active,
+            "no_browser": bool(getattr(args, "no_browser", False)),
+            "crawl": bool(getattr(args, "crawl", False) or getattr(args, "crawl_only", False)),
+            "crawl_depth": int(getattr(args, "crawl_depth", -1)),
+            "max_pages": max(0, int(getattr(args, "max_pages", 0) or 0)),
+            "max_discovered": max(0, int(getattr(args, "max_discovered", 0) or 0)),
         }
         if use_json:
             print(json.dumps(plan, indent=2))
@@ -444,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not allowed_targets:
-        logger.error("[!] All targets were blocked by scope rules. Exiting with zero requests sent.")
+        logger.error("[!] All targets were blocked by scope rules or filters. Exiting with zero requests sent.")
         return 1
 
     targets = allowed_targets
@@ -457,12 +553,25 @@ def main(argv: list[str] | None = None) -> int:
     audit_logger = AuditLogger(args.audit_log) if getattr(args, "audit_log", None) else None
     jsonl_writer = JsonlStreamWriter(args.jsonl_report) if getattr(args, "jsonl_report", None) else None
 
+    env_proxies = sorted(k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy") if os.environ.get(k))
+    if env_proxies and not getattr(args, "proxy", None) and not use_json:
+        logger.warning(f"[!] Environment proxy vars detected: {env_proxies}. Requests/Chrome inherit OS proxy settings (ALL_PROXY auto-normalized/isolated for Chrome).")
+    if getattr(args, "proxy", None) and args.proxy.strip().lower().startswith(("socks5h://", "socks4a://")) and not use_json:
+        logger.info(f"[i] Chrome proxy scheme will be normalized from '{args.proxy.split('://', 1)[0]}://' to '{args.proxy.split('://', 1)[0][:-1]}://'.")
+
+    fixed_ua_raw = getattr(args, "fixed_ua", None)
+    fixed_ua = None if not fixed_ua_raw else (
+        f"Reflectra/{VERSION} (+https://github.com/pratik-khairnar-sec/Reflectra; authorized-security-testing)"
+        if fixed_ua_raw == "auto" else fixed_ua_raw
+    )
+    session = build_session(eff_cookie, extra_headers, args.insecure, proxy=args.proxy, fixed_ua=fixed_ua)
+
     checkpoint_store = None
     if getattr(args, "checkpoint", None):
         sig = scan_signature(targets, payloads, {
             "no_context_filter": bool(args.no_context_filter),
             "skip_unreflected": bool(args.skip_unreflected),
-            "max_payloads_per_point": args.max_payloads_per_point,
+            "max_payloads_per_point": 0 if getattr(args, "all_payloads", False) else args.max_payloads_per_point,
         })
         checkpoint_store = CheckpointStore(args.checkpoint, sig, resume=bool(args.resume))
 
@@ -470,48 +579,213 @@ def main(argv: list[str] | None = None) -> int:
         audit_logger.record("scan_start", {"targets": len(targets), "payloads": len(payloads), "scope_active": scope_guard.active})
 
     if args.blind_url:
-        all_points = [pt for url in targets for pt in injection_points(url)]
+        all_points = [pt for url in targets for pt in injection_points(url, **point_kwargs)]
         blind_payloads = build_blind_payloads(args.blind_url)
         blind_engine = BrowserConfirmationEngine(
             args.threads, args.timeout, logger,
             cookies=cookies, insecure=args.insecure, proxy=args.proxy,
             rate_limiter=rate_limiter, safety_budget=safety_budget,
             circuit_breaker=circuit_breaker, jsonl_writer=jsonl_writer, audit_logger=audit_logger,
+            extra_headers=extra_headers,
         )
         blind_engine.run_blind_injection(all_points, blind_payloads, logger)
         if args.blind_only:
+            deliver_results(blind_engine, None, args, logger, target_label=", ".join(targets), audit_logger=audit_logger)
             return 0
+
+    discovered_urls: list[str] = []
+    discovered_post_forms: list[str] = []
+    crawled_pages_count = 0
+    if getattr(args, "crawl", False) or getattr(args, "crawl_only", False):
+        max_disc = max(0, int(getattr(args, "max_discovered", 0) or 0))
+        crawl_depth = int(getattr(args, "crawl_depth", -1))
+        max_pages = max(0, int(getattr(args, "max_pages", 0) or 0))
+        crawl_threads = max(1, min(16, int(getattr(args, "crawl_threads", 4) or 4)))
+        mine_js = not bool(getattr(args, "no_js_mine", False))
+        # Always include robots.txt / sitemap.xml when crawling unless user wants zero meta
+        include_meta = True if (getattr(args, "discover_meta", False) or getattr(args, "crawl", False) or getattr(args, "crawl_only", False)) else False
+        depth_lbl = "unlimited" if crawl_depth < 0 else str(crawl_depth)
+        page_lbl = "unlimited" if max_pages == 0 else str(max_pages)
+        url_lbl = "unlimited" if max_disc == 0 else str(max_disc)
+        logger.info(
+            f"[i] Crawling {len(targets)} seed(s) (same-origin BFS, depth={depth_lbl}, "
+            f"max_pages={page_lbl}, max_urls={url_lbl}, threads={crawl_threads}, js_mine={mine_js}, meta={include_meta})"
+        )
+        crawl_res = crawl_site(
+            targets, session, scope_guard=scope_guard,
+            max_depth=crawl_depth, max_pages=max_pages, max_urls=max_disc,
+            rate_limiter=rate_limiter, safety_budget=safety_budget, circuit_breaker=circuit_breaker,
+            include_meta=include_meta, mine_js=mine_js, threads=crawl_threads,
+            logger=logger,
+        )
+        crawled_pages_count = len(crawl_res["pages_visited"])
+        discovered_post_forms = list(crawl_res.get("post_forms", []))
+        # Include all discovered routes (bare + parameterized) when --only-params is NOT set
+        pool_eps = list(crawl_res["urls"])
+        if not getattr(args, "only_params", False):
+            seen_p = set(pool_eps)
+            for rt in crawl_res.get("all_routes", []):
+                if rt not in seen_p:
+                    seen_p.add(rt)
+                    pool_eps.append(rt)
+        if getattr(args, "dedup_params", False) and pool_eps:
+            pool_eps, dropped_c = dedup_endpoints_by_signature(pool_eps)
+            if dropped_c:
+                logger.info(f"[i] Crawl dedup collapsed {dropped_c} duplicate parameter-shape URL(s)")
+        discovered_urls = pool_eps[:max_disc] if max_disc > 0 else pool_eps
+        logger.info(
+            f"[i] Crawl visited {crawled_pages_count} page(s), found {len(crawl_res['urls'])} parameterized/form endpoint(s), "
+            f"{len(crawl_res.get('all_routes', []))} total route(s), {len(discovered_post_forms)} POST form(s) [inventory only], "
+            f"{len(crawl_res.get('scripts', []))} JS file(s)"
+        )
+        for du in discovered_urls[:30]:
+            logger.info(f"    [CRAWLED] {du}")
+        if len(discovered_urls) > 30:
+            logger.info(f"    ... (+{len(discovered_urls) - 30} more saved in report 'discovered_urls')")
+        for pf in discovered_post_forms[:15]:
+            logger.info(f"    [POST-FORM] {pf} (not auto-submitted)")
+
+        if getattr(args, "crawl_only", False):
+            crawl_engine = BrowserConfirmationEngine(
+                1, args.timeout, logger,
+                cookies=cookies, insecure=args.insecure, proxy=args.proxy,
+                audit_logger=audit_logger, jsonl_writer=jsonl_writer, extra_headers=extra_headers,
+            )
+            crawl_engine.discovered_urls = discovered_urls
+            crawl_engine.discovered_post_forms = discovered_post_forms
+            crawl_engine.stats.end_time = crawl_engine.stats.start_time
+            deliver_results(crawl_engine, None, args, logger, target_label=", ".join(targets), audit_logger=audit_logger)
+            return 0
+
+        if discovered_urls:
+            merged = list(targets)
+            seen_t = set(merged)
+            for du in discovered_urls:
+                if du not in seen_t:
+                    seen_t.add(du)
+                    merged.append(du)
+            if getattr(args, "only_params", False):
+                merged = [u for u in merged if injection_points(u, **point_kwargs)]
+            if getattr(args, "dedup_params", False):
+                merged, _ = dedup_endpoints_by_signature(merged)
+            targets = merged[: max_disc + len(targets)] if max_disc > 0 else merged
+            logger.info(f"[i] Target queue expanded to {len(targets)} endpoint(s) after crawl")
+
+    want_passive = any([
+        getattr(args, "audit_headers", False),
+        getattr(args, "discover", False),
+        getattr(args, "discover_meta", False),
+        getattr(args, "audit_js", False),
+    ])
+    page_snapshots: dict = {} if want_passive else None
+    passive_findings = []
 
     if args.no_context_filter:
         logger.info("[i] --no-context-filter set: skipping probe, using full payload coverage")
-        probe_results = brute_force_probe_results(targets)
+        probe_results = brute_force_probe_results(targets, point_kwargs=point_kwargs)
+        if want_passive:
+            for url in targets:
+                try:
+                    r = session.get(url, timeout=10, allow_redirects=True)
+                    page_snapshots[url] = {
+                        "url": r.url or url,
+                        "headers": dict(r.headers),
+                        "set_cookies": _extract_raw_set_cookies(r),
+                        "body": r.text,
+                        "has_reflection": False,
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"[passive] snapshot failed for {url}: {exc}")
     else:
-        session = build_session(eff_cookie, extra_headers, args.insecure, proxy=args.proxy)
         probe_results = {}
         for url in targets:
             logger.info(f"[i] Probing {url}")
             probe_results[url] = probe_target(
                 url, session, logger,
                 rate_limiter=rate_limiter, safety_budget=safety_budget, circuit_breaker=circuit_breaker,
+                page_snapshots=page_snapshots, point_kwargs=point_kwargs,
             )
 
-    max_pp = args.max_payloads_per_point or None
-    tasks, plan_stats = plan_tasks(probe_results, payloads, max_pp, args.skip_unreflected, logger)
-    if not tasks:
-        logger.info("[i] No candidate injection points found. Nothing to confirm in-browser.")
-        return 0
+    if want_passive and page_snapshots:
+        max_disc = max(0, int(getattr(args, "max_discovered", 0) or 0))
+        seen_scripts: set[str] = set()
+        extra_discovered: list[str] = []
+        for orig_url, snap in list(page_snapshots.items()):
+            eff_url = snap["url"]
+            if getattr(args, "audit_headers", False):
+                passive_findings.extend(audit_response_headers(
+                    eff_url, snap["headers"], set_cookies=snap["set_cookies"], has_reflection=snap["has_reflection"],
+                ))
+            art = {"urls": [], "scripts": [], "unsafe_blank_links": []}
+            if getattr(args, "discover", False) or getattr(args, "audit_js", False):
+                art = extract_page_artifacts(eff_url, snap["body"], scope_guard=scope_guard, max_urls=max_disc)
+            if getattr(args, "discover", False):
+                extra_discovered.extend(art["urls"])
+            if getattr(args, "discover_meta", False):
+                extra_discovered.extend(discover_meta_endpoints(eff_url, session, scope_guard=scope_guard, max_urls=max_disc))
+            if getattr(args, "audit_js", False):
+                passive_findings.extend(audit_html_for_js_leads(eff_url, snap["body"], unsafe_blank_links=art["unsafe_blank_links"]))
+                for s_url in art["scripts"]:
+                    if s_url in seen_scripts or (max_disc > 0 and len(seen_scripts) >= max_disc):
+                        continue
+                    seen_scripts.add(s_url)
+                    if circuit_breaker is not None and not circuit_breaker.allow(s_url):
+                        continue
+                    if safety_budget is not None and not safety_budget.allow_request()[0]:
+                        break
+                    if rate_limiter is not None and not rate_limiter.wait():
+                        break
+                    try:
+                        sr = session.get(s_url, timeout=8)
+                        if sr.status_code == 200 and sr.text:
+                            passive_findings.extend(audit_js_source(s_url, sr.text, source_label=s_url.rsplit("/", 1)[-1] or "script.js"))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(f"[js-audit] failed to fetch {s_url}: {exc}")
 
-    max_confirmed = getattr(args, "max_confirmed", None)
-    if max_confirmed is None and getattr(args, "stop_on_first_confirmed", False):
+        if extra_discovered:
+            if getattr(args, "dedup_params", False):
+                extra_discovered, _ = dedup_endpoints_by_signature(extra_discovered)
+            seen_d = set(discovered_urls)
+            for eu in extra_discovered:
+                if eu not in targets and eu not in seen_d and (max_disc <= 0 or len(discovered_urls) < max_disc):
+                    seen_d.add(eu)
+                    discovered_urls.append(eu)
+            logger.info(f"[i] Discovery found {len(extra_discovered)} additional in-scope endpoint(s)")
+            for du in extra_discovered[:25]:
+                logger.info(f"    [DISCOVERED] {du}")
+            if len(extra_discovered) > 25:
+                logger.info(f"    ... (+{len(extra_discovered) - 25} more in JSON report 'discovered_urls')")
+
+    if getattr(args, "probe_encoding", False):
+        for url, prs in probe_results.items():
+            for pr in prs:
+                if pr.reflection.reflected:
+                    _, enc_findings = probe_encoding_matrix(
+                        pr.point, pr.reflection.contexts, session, logger,
+                        rate_limiter=rate_limiter, safety_budget=safety_budget, circuit_breaker=circuit_breaker,
+                    )
+                    passive_findings.extend(enc_findings)
+
+    max_pp = None if getattr(args, "all_payloads", False) else (args.max_payloads_per_point or None)
+    tasks, plan_stats = plan_tasks(probe_results, payloads, max_pp, args.skip_unreflected, logger)
+    if max_pp and (plan_stats.ambiguous_points + plan_stats.fallback_points) > 0:
+        logger.warning(
+            f"[!] Note: --max-payloads-per-point={max_pp} only caps REFLECTED points; "
+            f"{plan_stats.ambiguous_points + plan_stats.fallback_points} ambiguous/probe-failed point(s) "
+            f"retain full coverage ({len(payloads)} payload(s) each)."
+        )
+
+    max_confirmed = None if getattr(args, "keep_going", False) else getattr(args, "max_confirmed", None)
+    if max_confirmed is None and not getattr(args, "keep_going", False) and getattr(args, "stop_on_first_confirmed", False):
         max_confirmed = 1
 
-    tui = LiveTUI(total_tasks=len(tasks), enabled=bool(getattr(args, "tui", False) and not use_json))
+    tui = LiveTUI(total_tasks=len(tasks), enabled=bool(getattr(args, "tui", False) and not use_json and not getattr(args, "no_browser", False)))
     engine = BrowserConfirmationEngine(
         args.threads, args.timeout, logger,
         cookies=cookies, insecure=args.insecure,
         probe_sinks=not args.no_sink_probe, verbose=args.verbose,
         max_confirmed=max_confirmed,
-        on_finding=(None if (use_json or tui.enabled) else lambda f: print_finding_live(f.kind, f.context, f.injected_url)),
+        on_finding=(None if (use_json or tui.enabled) else lambda f: print_finding_live(f.kind, f.context, f.injected_url, f.detail)),
         proxy=args.proxy,
         stop_target_on_confirm=bool(getattr(args, "stop_target_on_confirm", False)),
         rate_limiter=rate_limiter,
@@ -521,7 +795,36 @@ def main(argv: list[str] | None = None) -> int:
         jsonl_writer=jsonl_writer,
         audit_logger=audit_logger,
         tui=tui,
+        headless=not bool(getattr(args, "show_browser", False)),
+        max_browsers=int(getattr(args, "browsers", 0) or 0),
+        settle_wait=float(getattr(args, "wait", 0.0) or 0.0),
+        extra_headers=extra_headers,
     )
+    engine.discovered_urls = discovered_urls
+    engine.discovered_post_forms = discovered_post_forms
+
+    for pf in passive_findings:
+        engine.findings.append(pf)
+        if jsonl_writer is not None:
+            try:
+                jsonl_writer.write(pf)
+            except OSError:
+                pass
+        if not use_json and not tui.enabled:
+            print_finding_live(pf.kind, pf.context, pf.injected_url, pf.detail)
+
+    if getattr(args, "no_browser", False):
+        engine.stats.end_time = engine.stats.start_time
+        logger.info(f"[i] --no-browser set: completed passive/probe checks ({len(passive_findings)} finding(s)); Chrome not launched.")
+        deliver_results(engine, plan_stats, args, logger, target_label=", ".join(targets), audit_logger=audit_logger)
+        return 0
+
+    if not tasks:
+        logger.info("[i] No candidate injection points found. Nothing to confirm in-browser.")
+        if passive_findings:
+            deliver_results(engine, plan_stats, args, logger, target_label=", ".join(targets), audit_logger=audit_logger)
+        return 0
+
     try:
         engine.run(tasks)
     except KeyboardInterrupt:

@@ -1,5 +1,27 @@
 # Changelog
 
+## v8.1.0 — Unlimited BFS Crawler, Passive Analyzers, Chrome 159 Proxy/CDP Fixes & Full VAPT Report
+
+Major additive release introducing an unlimited concurrent same-origin BFS crawler, passive security-header/JS/encoding analyzers, full bug-bounty/VAPT HTML reports, proxy/CDP hardening for Chrome 159, and `94` CLI options (`113` flags/aliases).
+
+### Added
+- **Advanced Unlimited Same-Origin BFS Crawler (`reflectra/discovery.py`)**: `--crawl`, `--crawl-only`, `--crawl-depth` (`-1` = unlimited, `0` = seed only), `--max-pages` (`0` = unlimited), `--max-discovered` (`0` = unlimited), `--crawl-threads` (`4`, `1..16`), `--no-js-mine`, and `--dedup-params`. Extracts HTML links, `<iframe>`, `<frame>`, `<meta refresh>`, `<base>`, `formaction`, `data-*` route attrs, hash SPA routes, GET `<form>` (including hidden fields), inline/external JS routes (`fetch`, `axios`, `XHR`, `$.get`, route literals), `/robots.txt` (`Allow`/`Disallow`/`Sitemap:`), and recursive `<sitemapindex>`. Passively inventories `POST` forms (never submitted), guards against broken relative-link loops, enforces same-origin + `ScopeGuard` deny-wins, and skips destructive/logout paths and static assets.
+- **Passive & Benign Analyzers (`reflectra/audit_headers.py`, `reflectra/js_audit.py`, `reflectra/encoding_probe.py`)**: `--audit-headers` (CSP, `nosniff`, `XFO`, `HSTS`, `Referrer-Policy`, cookie flags without leaking values, `CONTENT_TYPE_RISK`), `--audit-js` / `--dom` / `--postmessage` (DOM sources/sinks, raw-HTML framework directives, `postMessage` missing `.origin`, `_blank` missing `noopener`), and `--probe-encoding` (benign single-char `< > " ' / \` output-encoding matrix).
+- **Full VAPT & Bug Bounty HTML Report (`reflectra/hacker_report.py`)**: Report ID (`RFX-...`), overall risk posture badge, dual inline SVG charts (Severity Distribution + Vulnerability Class), **Discovered Attack Surface** & **POST Forms Inventory**, `VAPT-###` cards with baseline CVSS v3.1 score/vector, CWE links, OWASP Top 10 (2021), parameter extraction, collapsible Steps to Reproduce / Impact / Remediation, one-click `copy payload` & `copy bug-bounty MD`, live Severity/Kind/Search filters, Remediation Roadmap, `@media print` PDF styling, and deterministic secret redaction.
+- **New CLI Flags & Interactive Wizard (`reflectra/cli.py`, `reflectra/wizard.py`)**: Added `-b/--browsers`, `--wait`, `--no-browser`, `--show-browser`, `--only-params`, `--no-query`, `--no-fragment`, `--no-ext`, `--params`, `--all-payloads`, `--keep-going`, `--fixed-ua`, `--setup-telegram`, `--no-telegram`, `--setup-discord`, `--no-discord`, `--discord-webhook`, `--crawl*`, plus interactive unlimited crawl prompts in `STEP 2`.
+- **Tests (`tests/test_v81_analyzers.py`)**: Added unit, loopback, proxy-isolation, CDP header, neterror DOM, atomic cap, depth-7 crawl, JS mining, sitemap index, and VAPT HTML report tests (**`88/88` passing** on WSL2 Kali).
+
+### Fixed
+- **`reflectra/browser.py` (`ERR_TUNNEL_CONNECTION_FAILED` & Chrome 159 neterror detection)**: Added `normalize_chrome_proxy()` (`socks5h://` → `socks5://`, `socks4a://` → `socks4://`) and `_chrome_proxy_env()` (strips `ALL_PROXY`/`all_proxy` during Chrome launch so Chromium never sends HTTP `CONNECT` to Tor SOCKS5 ports, while keeping `localhost,127.0.0.1,::1` in `NO_PROXY` for Selenium loopback RPC). Added DOM/JS `_detect_neterror()` catching Chrome 159 neterror pages even when `driver.current_url` stays on the target URL.
+- **`reflectra/browser.py` (CDP `-H` headers & atomic stop caps)**: Forwarded `-H` custom headers into Chrome via CDP `Network.setExtraHTTPHeaders` (values never logged) and serialized `--max-confirmed` / `--stop-target-on-confirm` checks inside `self._lock` to prevent concurrent overshoot. Added serialized init lock and fail-fast abort after consecutive driver acquisition failures.
+- **`reflectra/encoding_probe.py`**: Fixed `"attr-unquoted"` → `"attr-uq"` mismatch (critical raw chars now report `HIGH`), and suppressed noisy `LOW` findings for raw `/` and `\` in pure `html` text context.
+- **`reflectra/probe.py`**: Stored clean target URL in `page_snapshots` when `resp.url` shares `(scheme, netloc, path)` so header findings no longer stamp ephemeral `rfx...` probe markers.
+- **`reflectra/cli.py` & `reflectra/report.py`**: Ensured `--blind-only` calls `deliver_results()` (writes report + `scan_complete` audit event), exposed `discovered_urls` & `discovered_post_forms` in JSON/HTML reports, removed duplicate `[i] Report saved to` log line, and warned when `--max-payloads-per-point` meets `ambiguous`/`fallback` points.
+- **`reflectra/telegram_notify.py`**: Replaced hardcoded `v8.0.0` with `f"v{VERSION}"`.
+- **`docs/CLI_REFERENCE.md`**: Regenerated from `build_arg_parser()` with sanitized default payload path (`reflectra/payloads/xss.txt`).
+
+---
+
 ## v8.0.0 — Enterprise Safety, Governance, Exporters, Lazy Browser & Obsidian Pro UI
 
 Major additive release preserving 100% of `v7.0.0` flags, defaults, and browser-confirmation semantics while introducing `reflectra/enterprise.py`, lazy Selenium loading, hardened reporting/notifications, packaging fixes, Docker/GHCR publishing, and Obsidian Pro terminal/web UI.

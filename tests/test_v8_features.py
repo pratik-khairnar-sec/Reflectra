@@ -59,7 +59,7 @@ def _null_logger() -> logging.Logger:
 
 class TestReflectraV8(unittest.TestCase):
     def test_version_and_lazy_import(self):
-        self.assertEqual(VERSION, "8.0.0")
+        self.assertEqual(VERSION, "8.1.0")
         parser = build_arg_parser()
         self.assertIsNotNone(parser)
 
@@ -249,7 +249,7 @@ class TestReflectraV8(unittest.TestCase):
             rc = cli_main(["--doctor", "--json"])
         self.assertEqual(rc, 0)
         doc = json.loads(buf.getvalue())
-        self.assertEqual(doc["version"], "8.0.0")
+        self.assertEqual(doc["version"], "8.1.0")
         self.assertTrue(doc["ok"])
 
         buf = io.StringIO()
@@ -269,13 +269,14 @@ class TestReflectraV8(unittest.TestCase):
         self.assertTrue(plan["dry_run"])
 
     def test_wizard_completes_with_mocked_input(self):
-        answers = iter(["https://app.example.com/?q=1", "*.example.com", "", "", "", "", "y", "", "", "", "", "", "", ""])
+        answers = iter(["https://app.example.com/?q=1", "*.example.com", "", "", "", "", "y", "", "", "", "", "", "", "", "", "", "", "", "", ""])
         with mock.patch("builtins.input", side_effect=lambda *_: next(answers)), \
              mock.patch.object(cfgmod, "get_telegram_creds", return_value=(None, None)):
             ns = run_wizard("payloads/xss.txt")
         self.assertEqual(ns.url, "https://app.example.com/?q=1")
         self.assertEqual(ns.allow_scope, ["*.example.com"])
         self.assertTrue(ns.dry_run)
+        self.assertFalse(ns.crawl)
 
     def test_stop_target_on_confirm_isolates_per_url(self):
         eng = BrowserConfirmationEngine(1, 1.0, _null_logger(), stop_target_on_confirm=True)

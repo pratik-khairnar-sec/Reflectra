@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reflectra v8.0.0 — Entrypoint wrapper delegating to reflectra.cli.
+Reflectra v8.1.0 — Entrypoint wrapper delegating to reflectra.cli.
 
 Preserves direct `python reflectra.py` invocation and re-exports CLI helpers
 for backward compatibility.

@@ -33,7 +33,9 @@ FORBIDDEN_PROFILE_KEYS = frozenset({
     "dry_run", "doctor", "self_test", "json", "save_profile", "profile",
     "resume", "checkpoint", "audit_log", "verify_audit", "compare",
     "request", "from_har", "from_openapi", "sarif_report", "junit_report",
-    "jsonl_report", "md_report", "blind_url",
+    "jsonl_report", "md_report", "blind_url", "discord_webhook",
+    "setup_telegram", "setup_discord", "no_telegram", "no_discord",
+    "crawl_only",
 })
 
 
@@ -113,6 +115,18 @@ def save_telegram_creds(token: str, chat_id: str) -> None:
 def clear_telegram_creds() -> None:
     cfg = load_config()
     cfg.pop("telegram", None)
+    save_config(cfg)
+
+
+def get_discord_webhook() -> Optional[str]:
+    cfg = load_config()
+    url = str(cfg.get("discord_webhook") or "").strip()
+    return url if url.startswith(("https://", "http://")) else None
+
+
+def save_discord_webhook(url: str) -> None:
+    cfg = load_config()
+    cfg["discord_webhook"] = url.strip()
     save_config(cfg)
 
 

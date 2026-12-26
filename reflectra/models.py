@@ -1,17 +1,8 @@
 """
 reflectra.models
 ------------------
-Shared enums and small dataclasses used across the probe, planner, and
-engine modules. Centralized here so probe results and planner decisions
-speak a common, explicit vocabulary instead of overloading booleans.
-
-The core rule this module encodes: reflection-probe outcomes are NOT a
-binary "reflected / not reflected". A probe can fail for reasons that have
-nothing to do with whether the parameter is vulnerable (timeout, connection
-reset, HTTP error). Only ProbeState.REFLECTED is treated as positive
-evidence for context-based payload filtering. Every other state must fall
-back to full/broad payload coverage rather than being silently treated as
-"not vulnerable".
+Shared enums and small dataclasses used across probe, planner, browser,
+and v8.1.0 passive/benign security analyzers.
 """
 
 from __future__ import annotations
@@ -34,6 +25,11 @@ class FindingKind(str, Enum):
     CONFIRMED_XSS = "CONFIRMED_XSS"
     SINK_REACHABLE_LEAD = "SINK_REACHABLE_LEAD"
     BLIND_INJECTION = "BLIND_INJECTION"
+    SECURITY_HEADER_WEAKNESS = "SECURITY_HEADER_WEAKNESS"
+    STATIC_DOM_LEAD = "STATIC_DOM_LEAD"
+    POSTMESSAGE_NO_ORIGIN = "POSTMESSAGE_NO_ORIGIN"
+    ENCODING_GAP = "ENCODING_GAP"
+    CONTENT_TYPE_RISK = "CONTENT_TYPE_RISK"
     ERROR = "ERROR"
     INCONCLUSIVE = "INCONCLUSIVE"
 
@@ -63,3 +59,5 @@ class Finding:
     dialog_text: str = ""
     detail: str = ""
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    severity: str = ""
+    cwe: str = ""

@@ -71,6 +71,11 @@ def _write_json(engine: BrowserConfirmationEngine, path: str, plan_stats) -> Non
             "confirmed_xss": c[FindingKind.CONFIRMED_XSS],
             "sink_reachable_leads": c[FindingKind.SINK_REACHABLE_LEAD],
             "blind_injections": c[FindingKind.BLIND_INJECTION],
+            "security_header_weakness": c[FindingKind.SECURITY_HEADER_WEAKNESS],
+            "static_dom_leads": c[FindingKind.STATIC_DOM_LEAD],
+            "postmessage_no_origin": c[FindingKind.POSTMESSAGE_NO_ORIGIN],
+            "encoding_gaps": c[FindingKind.ENCODING_GAP],
+            "content_type_risks": c[FindingKind.CONTENT_TYPE_RISK],
             "errors": max(c[FindingKind.ERROR], engine.stats.total_errors),
             "requests_sent": engine.stats.total_requests,
             "time_taken_seconds": engine.stats.elapsed,
@@ -84,11 +89,19 @@ def _write_json(engine: BrowserConfirmationEngine, path: str, plan_stats) -> Non
                 "context": f.context,
                 "dialog_text": f.dialog_text,
                 "detail": f.detail,
+                "severity": getattr(f, "severity", ""),
+                "cwe": getattr(f, "cwe", ""),
                 "timestamp": f.timestamp,
             }
             for f in engine.findings
         ],
     }
+    disc = list(getattr(engine, "discovered_urls", []) or [])
+    if disc:
+        data["discovered_urls"] = disc
+    post_forms = list(getattr(engine, "discovered_post_forms", []) or [])
+    if post_forms:
+        data["discovered_post_forms"] = post_forms
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
 
@@ -104,6 +117,8 @@ def _write_text(engine: BrowserConfirmationEngine, path: str, plan_stats) -> Non
             fh.write(f"  Payload  : {f.payload}\n")
             if f.dialog_text:
                 fh.write(f"  Dialog   : {f.dialog_text}\n")
+            if getattr(f, "severity", "") or getattr(f, "cwe", ""):
+                fh.write(f"  Severity : {getattr(f, 'severity', '')} ({getattr(f, 'cwe', '')})\n")
             if f.detail:
                 fh.write(f"  Detail   : {f.detail}\n")
             fh.write(f"  Time     : {f.timestamp}\n\n")

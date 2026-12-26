@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 FROM python:3.12-slim
 
-ARG VERSION=8.0.0
+ARG VERSION=8.1.0
 
 LABEL org.opencontainers.image.title="Reflectra" \
       org.opencontainers.image.description="Context-Aware XSS Scanner with ScopeGuard, Audit Logs & Enterprise Exporters" \
