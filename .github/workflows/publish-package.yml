@@ -52,7 +52,7 @@ jobs:
           echo "major_minor=${MAJOR_MINOR}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Local Smoke-Test Image
         uses: docker/build-push-action@v6
