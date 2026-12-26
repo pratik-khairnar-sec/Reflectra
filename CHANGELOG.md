@@ -1,5 +1,27 @@
 # Changelog
 
+## v8.0.0 — Enterprise Safety, Governance, Exporters, Lazy Browser & Obsidian Pro UI
+
+Major additive release preserving 100% of `v7.0.0` flags, defaults, and browser-confirmation semantics while introducing `reflectra/enterprise.py`, lazy Selenium loading, hardened reporting/notifications, packaging fixes, Docker/GHCR publishing, and Obsidian Pro terminal/web UI.
+
+### Added
+- **Single-source versioning & lazy Selenium loading (`reflectra/version.py`, `reflectra/browser.py`)**: `--version`, `--help`, `--doctor`, `--self-test`, `--dry-run`, and `--verify-audit` run cleanly even without Chrome/Selenium installed.
+- **Scope, pacing & resilience (`reflectra/enterprise.py`)**: `ScopeGuard` (`--allow-scope`, `--deny-scope`, `--scope-file`, deny-wins CIDR/wildcard), global `RateLimiter` (`--rate-limit`, `--delay`, `--jitter`), hard safety budgets (`--max-requests`, `--max-duration`, `--max-errors`), per-host `CircuitBreaker` (`--circuit-breaker`, `--circuit-cooldown`), and `--stop-target-on-confirm`.
+- **Importers & checkpointing**: Stdin piping (`-f -`), raw Burp/ZAP HTTP requests (`-r`, `--request-scheme`), `.har` captures (`--from-har`), OpenAPI 3.x / Swagger 2.0 JSON (`--from-openapi`, `--openapi-base-url`), `--dry-run --json`, and atomic SHA-256 `CheckpointStore` (`--checkpoint`, `--resume`).
+- **Exporters, diffing & audit trail**: `SARIF 2.1.0` (`--sarif-report`, `CWE-79`), `JUnit XML` (`--junit-report`), streaming `JSONL` (`--jsonl-report`), `Markdown` (`--md-report`), regression diffing (`--compare`), and SHA-256 hash-chained redacted audit log (`--audit-log`, `--verify-audit`).
+- **Profiles, webhooks, diagnostics & UI**: Credential-free `--profile` / `--save-profile`, cookie/header-free Slack/Discord/Teams webhooks (`--webhook-url`, `--webhook-kind`), `--doctor`, offline `127.0.0.1:0` `--self-test`, pure-stdlib ANSI `--tui`, violet-to-cyan slant banner, rounded `STEP 1–6` wizard, and `ui_safe()` Windows `cp1252` fallback.
+- **Packaging, container & docs**: `MANIFEST.in` + `share/reflectra/payloads` wheel bundling, `LEGAL_NOTICE.md`, `Dockerfile`, `.dockerignore`, `.github/workflows/publish-package.yml` (GHCR), `.github/dependabot.yml`, `assets/reflectra-banner.svg`, `docs/ARCHITECTURE.md`, source-generated `docs/CLI_REFERENCE.md` (`64` flags), and upgraded `docs/index.html`.
+- **Tests**: Added `tests/test_v8_features.py` (`15` tests; `60/60` passing on WSL2 Kali, `15/15` passing on Windows `cp1252` without Selenium).
+
+### Fixed
+- **`reflectra/telegram_notify.py`**: Sanitized whitespace/newlines and stray `bot` prefix (prevents HTTP 404), validated token shape before network calls, and HTML-escaped `target_label` / XSS URLs under `parse_mode="HTML"`.
+- **`reflectra/hacker_report.py`**: Removed external Google Font CDN `@import`, added inline zero-CDN SVG breakdown chart + search/kind filter, guarded `<a href>` schemes to `http://`/`https://`, and replaced implicit global `event.target` with `copyPayload(id, this)`.
+- **`reflectra/browser.py`**: `run_blind_injection()` now honors `cookies`, `insecure`, `proxy`, `rate_limiter`, `safety_budget`, and `circuit_breaker`.
+- **`reflectra/enterprise.py`**: Normalized `\r\r\n` / `\r\n` / `\r` via raw bytes in `parse_raw_http_request()` for cross-platform Burp request files.
+- **CI matrix**: Excluded unavailable Python `3.9` on `ubuntu-latest` (`Ubuntu 26.04`) while keeping `3.9–3.13` on `windows-latest`; added `--doctor --json`, `--self-test --json`, and `test_v8_features.py`.
+
+---
+
 ## v7.0.0 — Modern Packaging, CI/CD & Community Standards
 
 Major release elevating Reflectra to modern Python package standards, automated multi-platform CI/CD, and open source community infrastructure.

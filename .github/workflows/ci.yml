@@ -16,6 +16,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        exclude:
+          - os: ubuntu-latest
+            python-version: "3.9"
 
     steps:
       - name: Checkout Code
@@ -34,16 +37,15 @@ jobs:
           pip install pytest
           pip install .
 
-      - name: Verify CLI Command and Version
+      - name: Verify CLI, Doctor & Offline Loopback Self-Test
         run: |
           reflectra --version
           python -m reflectra --version
           python reflectra.py --version
-
-      - name: Verify CLI Help Menu
-        run: |
           reflectra --help
+          reflectra --doctor --json
+          reflectra --self-test --json
 
-      - name: Run Test Suite (Unit & Integration Probing)
+      - name: Run Full Test Suite
         run: |
-          python -m pytest tests/test_unit.py tests/test_integration_probe.py -v
+          python -m pytest tests/test_unit.py tests/test_integration_probe.py tests/test_v8_features.py -v

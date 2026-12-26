@@ -1,18 +1,8 @@
 """
 reflectra.wizard
 -------------------
-Interactive "one-click" mode: run `python3 reflectra.py` with no arguments
-and it asks a short series of y/n and fill-in questions instead of
-requiring the user to remember CLI flags. Every question has a sensible
-default (just press Enter). Telegram is asked only once ever -- if
-credentials are already saved (reflectra.config), it just confirms
-whether to use them for this run.
-
-This is the primary, intended way to run Reflectra day-to-day -- the full
-flag reference in reflectra.py exists for scripting/CI, not as the normal
-front door. This module only builds an argparse.Namespace equivalent to
-what the CLI flags would have produced -- it does not contain any
-detection/probing logic itself.
+Obsidian Pro rounded-box interactive setup wizard for Reflectra v8.0.0.
+Builds an argparse.Namespace equivalent to CLI flags with safe defaults.
 """
 
 from __future__ import annotations
@@ -20,99 +10,136 @@ from __future__ import annotations
 import argparse
 
 from . import config as cfgmod
-from .banner import C, _color_enabled
+from .banner import C, _color_enabled, rounded_box
+from .enterprise import ui_safe
 
 
 def _c() -> C:
     return C(_color_enabled())
 
 
-def _step(n: int, total: int, label: str) -> None:
-    c = _c()
-    print(c.dim(f"\n  [{n}/{total}]") + " " + c.bold(label))
-
-
 def _ask(prompt: str, default: str = "") -> str:
     c = _c()
     suffix = c.dim(f" [{default}]") if default else ""
-    val = input(f"  {c.green('>')} {prompt}{suffix}: ").strip()
+    val = input(ui_safe(f"  {c.teal('>')} {prompt}{suffix}: ")).strip()
     return val if val else default
 
 
 def _ask_yn(prompt: str, default_yes: bool = True) -> bool:
     c = _c()
     hint = c.green("Y") + "/n" if default_yes else "y/" + c.red("N")
-    val = input(f"  {c.green('>')} {prompt} ({hint}): ").strip().lower()
+    val = input(ui_safe(f"  {c.teal('>')} {prompt} ({hint}): ")).strip().lower()
     if not val:
         return default_yes
     return val.startswith("y")
 
 
+def _is_float(s: str) -> bool:
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+
 def run_wizard(default_payload_file: str) -> argparse.Namespace:
     c = _c()
     print()
-    print(c.dim_green("  " + "=" * 62))
-    print("  " + c.bold("ONE-CLICK SETUP") + c.dim("  --  press Enter to accept the [default]"))
-    print(c.dim_green("  " + "=" * 62))
-
-    total = 6
-
-    _step(1, total, "Target")
-    url = _ask("Target URL (e.g. https://target.tld/search?q=1)")
+    print(rounded_box(
+        "STEP 1 :: TARGET & AUTHORIZED SCOPE",
+        [
+            "Enter a single target URL (or leave blank to exit).",
+            "Optional --allow-scope keeps requests strictly inside written scope.",
+        ],
+        color_border="38;5;81",
+    ))
+    url = _ask("Target URL (e.g. https://target.example/search?q=1)")
     while not url:
         print(c.red("    A target URL is required."))
         url = _ask("Target URL")
+    allow_scope = _ask("Allow scope rule (blank = none, e.g. *.target.example)", "")
 
-    _step(2, total, "Scan speed")
-    threads = _ask("Threads (concurrent browser workers)", "5")
-    timeout = _ask("Dialog wait timeout in seconds", "2.0")
+    print()
+    print(rounded_box(
+        "STEP 2 :: SCAN SPEED & SAFETY BUDGETS",
+        [
+            "Press Enter to accept highlighted defaults.",
+            "Set --rate-limit > 0 to pace requests globally across workers.",
+        ],
+        color_border="38;5;141",
+    ))
+    threads = _ask("Concurrent browser workers", "5")
+    timeout = _ask("Dialog wait timeout (seconds)", "2.0")
+    rate_limit = _ask("Global rate limit req/s (0 = unlimited)", "0")
     full_coverage = _ask_yn("Use full original payload coverage (slower, most thorough)?", default_yes=False)
+    dry_run = _ask_yn("Dry-run plan only (0 HTTP/browser requests)?", default_yes=False)
 
-    _step(3, total, "Authentication")
-    auth = _ask_yn("Does this target need authentication (cookie/header)?", default_yes=False)
-    cookie = None
-    if auth:
-        cookie = _ask("Cookie string (e.g. session=abc; role=user)")
+    print()
+    print(rounded_box(
+        "STEP 3 :: AUTHENTICATION & PROXY",
+        ["Optional session cookies and upstream Burp/ZAP proxy routing."],
+        color_border="38;5;81",
+    ))
+    auth = _ask_yn("Does this target need cookie authentication?", default_yes=False)
+    cookie = _ask("Cookie string (e.g. session=abc; role=user)") if auth else None
+    proxy = _ask("Upstream proxy (blank = none, e.g. http://127.0.0.1:8080)", "") or None
 
-    _step(4, total, "Stop condition")
-    max_confirmed_raw = _ask("Stop after this many confirmed XSS findings (0 = don't stop, run to completion)", "5")
+    print()
+    print(rounded_box(
+        "STEP 4 :: STOP CONDITIONS",
+        ["Limit impact and runtime once confirmed findings are recorded."],
+        color_border="38;5;141",
+    ))
+    max_confirmed_raw = _ask("Stop after N confirmed XSS findings (0 = run to completion)", "5")
     try:
         max_confirmed = int(max_confirmed_raw)
         if max_confirmed <= 0:
             max_confirmed = None
     except ValueError:
         max_confirmed = 5
+    stop_target = _ask_yn("Stop remaining payloads per confirmed URL?", default_yes=True)
 
-    _step(5, total, "Blind / stored XSS")
-    blind = _ask_yn("Also send blind/stored XSS payloads to an external collector?", default_yes=False)
-    blind_url = None
-    if blind:
-        blind_url = _ask("Collector URL (Burp Collaborator / Interactsh / xss.report / etc.)")
+    print()
+    print(rounded_box(
+        "STEP 5 :: BLIND / OOB COLLECTOR",
+        ["Optional external collector URL (Interactsh / Collaborator / self-hosted)."],
+        color_border="38;5;81",
+    ))
+    blind = _ask_yn("Also send blind/stored XSS probes to a collector?", default_yes=False)
+    blind_url = _ask("Collector URL") if blind else None
 
-    _step(6, total, "Telegram delivery")
+    print()
+    print(rounded_box(
+        "STEP 6 :: REPORTS & TELEGRAM DELIVERY",
+        ["HTML report auto-saves into ./reports/ (zero-CDN SVG + safe links)."],
+        color_border="38;5;43",
+    ))
+    sarif = _ask_yn("Also save redacted SARIF 2.1.0 report (out.sarif)?", default_yes=False)
     saved_token, saved_chat = cfgmod.get_telegram_creds()
     telegram_token, telegram_chat = None, None
     if saved_token and saved_chat:
         masked_chat = saved_chat[:3] + "***" if len(saved_chat) > 3 else "***"
-        use_saved = _ask_yn(f"Send the final report to your saved Telegram chat ({masked_chat})?", default_yes=True)
-        if use_saved:
+        if _ask_yn(f"Send summary to saved Telegram chat ({masked_chat})?", default_yes=True):
             telegram_token, telegram_chat = saved_token, saved_chat
     else:
-        want_tg = _ask_yn("Send the final report to Telegram? (asked once, saved for next time)", default_yes=False)
-        if want_tg:
-            telegram_token = _ask("Telegram bot token (from @BotFather)")
-            telegram_chat = _ask("Telegram chat ID")
-            if telegram_token and telegram_chat:
-                cfgmod.save_telegram_creds(telegram_token, telegram_chat)
-                print(c.dim(f"    Saved to {cfgmod.config_path_display()} -- you won't be asked again."))
+        if _ask_yn("Configure Telegram delivery? (saved locally at 0600)", default_yes=False):
+            t_in = cfgmod.sanitize_telegram_token(_ask("Telegram bot token (from @BotFather)"))
+            c_in = cfgmod.sanitize_telegram_chat_id(_ask("Telegram chat ID"))
+            if t_in and c_in and cfgmod.is_valid_telegram_token(t_in):
+                telegram_token, telegram_chat = t_in, c_in
+                cfgmod.save_telegram_creds(t_in, c_in)
+                print(c.dim(f"    Saved to {cfgmod.config_path_display()}."))
+            elif t_in:
+                print(c.amber("    Invalid Telegram token format; skipping Telegram."))
 
-    print(c.dim("\n  A hacker-themed HTML report will be auto-saved into ./reports/ when the scan finishes."))
-    print(c.green("  Starting scan...\n"))
-    print(c.dim_green("  " + "=" * 62))
-
-    ns = argparse.Namespace(
+    return argparse.Namespace(
         url=url,
         file=None,
+        request=None,
+        request_scheme="https",
+        from_har=None,
+        from_openapi=None,
+        openapi_base_url="",
         payload=default_payload_file,
         threads=int(threads) if threads.isdigit() else 5,
         timeout=float(timeout) if _is_float(timeout) else 2.0,
@@ -123,26 +150,49 @@ def run_wizard(default_payload_file: str) -> argparse.Namespace:
         cookie=cookie,
         header=[],
         insecure=False,
+        proxy=proxy,
         blind_url=blind_url,
         blind_only=False,
-        output=None,  # always auto-named into ./reports/
+        output=None,
         report_style="hacker",
+        sarif_report="out.sarif" if sarif else None,
+        junit_report=None,
+        jsonl_report=None,
+        md_report=None,
+        compare=None,
         plain=False,
+        no_color=False,
         verbose=False,
         no_banner=False,
+        json=False,
+        dry_run=dry_run,
+        doctor=False,
+        self_test=False,
+        tui=False,
+        allow_scope=[allow_scope] if allow_scope else [],
+        deny_scope=[],
+        scope_file=None,
+        rate_limit=float(rate_limit) if _is_float(rate_limit) else 0.0,
+        delay=0.0,
+        jitter=0.0,
+        max_requests=0,
+        max_duration=0.0,
+        max_errors=0,
+        circuit_breaker=0,
+        circuit_cooldown=30.0,
+        checkpoint=None,
+        resume=False,
+        audit_log=None,
+        verify_audit=None,
+        webhook_url=None,
+        webhook_kind="slack",
+        profile=None,
+        save_profile=None,
         telegram_token=telegram_token,
         telegram_chat_id=telegram_chat,
         max_confirmed=max_confirmed,
         stop_on_first_confirmed=False,
+        stop_target_on_confirm=stop_target,
         forget_telegram=False,
         wizard=False,
     )
-    return ns
-
-
-def _is_float(s: str) -> bool:
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False

@@ -2,26 +2,27 @@
 reflectra.telegram_notify
 ----------------------------
 Optional delivery of the final scan report/summary to Telegram via the
-standard Bot API. Additive and opt-in only (--telegram-token / --telegram-chat-id) --
-does nothing unless both are supplied. No detection/probing/planning code
-depends on this module or is aware of it.
+standard Bot API. Structurally excludes cookies, Authorization headers,
+and custom headers from function signatures so sensitive auth state cannot
+leak by construction.
 
-Setup (one-time, on the user's side):
-  1. Message @BotFather on Telegram, /newbot, get a bot token.
-  2. Message your new bot once (or add it to a group), then GET
-     https://api.telegram.org/bot<token>/getUpdates to find your chat_id.
-  3. Pass --telegram-token <token> --telegram-chat-id <id> to reflectra.py.
-
-Token/chat-id are never logged in full -- only masked, same convention as
---cookie/--header in probe.py/reflectra.py.
+Hardened in v8.0.0:
+  - Sanitizes token/chat_id (strips whitespace/newlines and stray 'bot' prefix)
+  - Validates token shape before making any HTTP call
+  - HTML-escapes target labels and XSS URLs under parse_mode='HTML' so
+    angle brackets inside findings never break Telegram API entity parsing.
 """
 
 from __future__ import annotations
 
+import html as htmlmod
 import logging
 import os
+from typing import Optional
 
 import requests
+
+from .config import is_valid_telegram_token, sanitize_telegram_chat_id, sanitize_telegram_token
 
 API_BASE = "https://api.telegram.org"
 
@@ -33,54 +34,62 @@ def mask(value: str) -> str:
 
 
 def send_message(token: str, chat_id: str, text: str, logger: logging.Logger, parse_mode: str = "HTML") -> bool:
-    """Send a text message (Telegram caps ~4096 chars; caller should keep
-    summaries short and attach the full report as a document instead)."""
-    if not token or not chat_id:
+    """Send a text message (capped cleanly below Telegram's 4096-char limit)."""
+    tok = sanitize_telegram_token(token)
+    chat = sanitize_telegram_chat_id(chat_id)
+    if not tok or not chat:
         return False
-    url = f"{API_BASE}/bot{token}/sendMessage"
+    if not is_valid_telegram_token(tok):
+        logger.warning("[telegram] invalid bot token format (expected digits:secret from @BotFather); skipping send.")
+        return False
+    url = f"{API_BASE}/bot{tok}/sendMessage"
     try:
         resp = requests.post(
             url,
-            data={"chat_id": chat_id, "text": text[:4000], "parse_mode": parse_mode, "disable_web_page_preview": True},
+            data={"chat_id": chat, "text": text[:4000], "parse_mode": parse_mode, "disable_web_page_preview": True},
             timeout=15,
         )
         if resp.status_code != 200:
-            logger.warning(f"[telegram] sendMessage failed: HTTP {resp.status_code} :: {resp.text[:200]}")
+            logger.warning(f"[telegram] sendMessage failed: HTTP {resp.status_code}")
             return False
         return True
     except requests.RequestException as exc:
-        logger.warning(f"[telegram] sendMessage error: {exc}")
+        logger.warning(f"[telegram] sendMessage error: {type(exc).__name__}")
         return False
 
 
 def send_document(token: str, chat_id: str, file_path: str, caption: str, logger: logging.Logger) -> bool:
-    """Send a file (e.g. the HTML/JSON report) as a document attachment."""
-    if not token or not chat_id:
+    """Send a report file as a document attachment."""
+    tok = sanitize_telegram_token(token)
+    chat = sanitize_telegram_chat_id(chat_id)
+    if not tok or not chat:
+        return False
+    if not is_valid_telegram_token(tok):
+        logger.warning("[telegram] invalid bot token format; skipping document upload.")
         return False
     if not os.path.isfile(file_path):
         logger.warning(f"[telegram] report file not found: {file_path}")
         return False
-    url = f"{API_BASE}/bot{token}/sendDocument"
+    url = f"{API_BASE}/bot{tok}/sendDocument"
     try:
         with open(file_path, "rb") as fh:
             resp = requests.post(
                 url,
-                data={"chat_id": chat_id, "caption": caption[:1000]},
+                data={"chat_id": chat, "caption": caption[:1000]},
                 files={"document": (os.path.basename(file_path), fh)},
                 timeout=60,
             )
         if resp.status_code != 200:
-            logger.warning(f"[telegram] sendDocument failed: HTTP {resp.status_code} :: {resp.text[:200]}")
+            logger.warning(f"[telegram] sendDocument failed: HTTP {resp.status_code}")
             return False
         return True
     except requests.RequestException as exc:
-        logger.warning(f"[telegram] sendDocument error: {exc}")
+        logger.warning(f"[telegram] sendDocument error: {type(exc).__name__}")
         return False
 
 
 def build_summary_text(engine, plan_stats, target_label: str = "") -> str:
-    """Short HTML-formatted summary for a Telegram chat message (kept well
-    under the 4096-char limit; the full report goes as an attached document)."""
+    """Short HTML-escaped summary safe for Telegram's HTML parse_mode."""
     from .models import FindingKind
 
     confirmed = sum(1 for f in engine.findings if f.kind == FindingKind.CONFIRMED_XSS)
@@ -88,9 +97,10 @@ def build_summary_text(engine, plan_stats, target_label: str = "") -> str:
     blind = sum(1 for f in engine.findings if f.kind == FindingKind.BLIND_INJECTION)
     errors = max(sum(1 for f in engine.findings if f.kind == FindingKind.ERROR), engine.stats.total_errors)
 
+    safe_target = htmlmod.escape(target_label or "as configured")
     lines = [
-        "<b>Reflectra scan complete</b>",
-        f"Target: <code>{target_label or 'as configured'}</code>",
+        "<b>Reflectra v8.0.0 scan complete</b>",
+        f"Target: <code>{safe_target[:250]}</code>",
         "",
         f"CONFIRMED XSS: <b>{confirmed}</b>",
         f"Sink-reachable leads: {leads} (unconfirmed)",
@@ -103,15 +113,13 @@ def build_summary_text(engine, plan_stats, target_label: str = "") -> str:
         lines.append("")
         lines.append("Top confirmed URL(s):")
         for f in [x for x in engine.findings if x.kind == FindingKind.CONFIRMED_XSS][:5]:
-            lines.append(f"- <code>{f.injected_url[:150]}</code>")
+            lines.append(f"- <code>{htmlmod.escape(f.injected_url[:150])}</code>")
     return "\n".join(lines)
 
 
 def notify(token: str, chat_id: str, engine, plan_stats, logger: logging.Logger,
-           report_path: str | None = None, target_label: str = "") -> bool:
-    """High-level entry point used by the CLI: send a summary message, and
-    if a report file was written, attach it as a document too. Returns True
-    only if the summary message was delivered successfully."""
+           report_path: Optional[str] = None, target_label: str = "") -> bool:
+    """Send summary message and optional attached report file."""
     summary = build_summary_text(engine, plan_stats, target_label)
     ok = send_message(token, chat_id, summary, logger)
     if ok and report_path:

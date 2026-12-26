@@ -4,7 +4,7 @@ import json
 import os
 from datetime import datetime
 
-from .browser import BrowserConfirmationEngine, VERSION
+from .version import VERSION
 from .models import FindingKind
 
 

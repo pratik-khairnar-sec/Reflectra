@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reflectra"
-version = "7.0.0"
-description = "Context-Aware XSS Scanner with Browser Dialog Confirmation & DOM-Sink Analysis"
+version = "8.0.0"
+description = "Context-Aware XSS Scanner with Browser Dialog Confirmation, ScopeGuard & Enterprise Reporting"
 readme = "README.md"
 authors = [
     { name = "Pratik Khairnar", email = "pratik.khairnar.sec@gmail.com" }
@@ -66,3 +66,6 @@ include = ["reflectra*"]
 
 [tool.setuptools.package-data]
 "reflectra" = ["payloads/*.txt"]
+
+[tool.setuptools.data-files]
+"share/reflectra/payloads" = ["payloads/*.txt"]

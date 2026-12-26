@@ -1,0 +1,4 @@
+include LICENSE LEGAL_NOTICE.md CODE_OF_CONDUCT.md SECURITY.md CONTRIBUTING.md CHANGELOG.md README.md USER_GUIDE.md
+include payloads/*.txt
+include reflectra/payloads/*.txt
+include docs/ARCHITECTURE.md docs/CLI_REFERENCE.md

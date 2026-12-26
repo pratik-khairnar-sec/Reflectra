@@ -37,23 +37,38 @@ from queue import Empty, Queue
 from typing import Optional
 from urllib.parse import urlsplit
 
-from selenium import webdriver
-from selenium.common.exceptions import (
-    TimeoutException,
-    UnexpectedAlertPresentException,
-    WebDriverException,
-)
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
-from webdriver_manager.chrome import ChromeDriverManager
-
 from .models import Finding, FindingKind
 from .sinks import find_reachable_sinks
 from .urltools import ParamPoint
+from .version import VERSION
 
-VERSION = "7.0.0"
+
+def _load_selenium():
+    """Lazy-import Selenium & webdriver-manager so CLI metadata/dry-run/audit
+    modes run cleanly even in environments without browser dependencies."""
+    from selenium import webdriver
+    from selenium.common.exceptions import (
+        TimeoutException,
+        UnexpectedAlertPresentException,
+        WebDriverException,
+    )
+    from selenium.webdriver.chrome.options import Options
+    from selenium.webdriver.chrome.service import Service
+    from selenium.webdriver.support import expected_conditions as EC
+    from selenium.webdriver.support.ui import WebDriverWait
+    from webdriver_manager.chrome import ChromeDriverManager
+
+    return (
+        webdriver,
+        TimeoutException,
+        UnexpectedAlertPresentException,
+        WebDriverException,
+        Options,
+        Service,
+        EC,
+        WebDriverWait,
+        ChromeDriverManager,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -66,15 +81,23 @@ class DriverPool:
     and reused across worker threads to avoid the cost of spinning up a new
     browser per request. (Original v1 docstring, unchanged behavior.)"""
 
-    def __init__(self, logger: logging.Logger, cookies: Optional[dict] = None, insecure: bool = False):
+    def __init__(
+        self,
+        logger: logging.Logger,
+        cookies: Optional[dict] = None,
+        insecure: bool = False,
+        proxy: Optional[str] = None,
+    ):
         self._pool: Queue = Queue()
         self._all_drivers: list = []
         self._lock = threading.Lock()
         self._logger = logger
         self._cookies = cookies or {}
         self._insecure = insecure
+        self._proxy = proxy
 
     def _create_driver(self):
+        webdriver, _, _, _, Options, Service, _, _, ChromeDriverManager = _load_selenium()
         options = Options()
         options.add_argument("--headless=new")
         options.add_argument("--no-sandbox")
@@ -85,6 +108,8 @@ class DriverPool:
         options.add_argument("--disable-gpu")
         if self._insecure:
             options.add_argument("--ignore-certificate-errors")
+        if self._proxy:
+            options.add_argument(f"--proxy-server={self._proxy}")
         options.page_load_strategy = "eager"
 
         logging.getLogger("WDM").setLevel(logging.ERROR)
@@ -104,9 +129,9 @@ class DriverPool:
             for name, value in self._cookies.items():
                 try:
                     driver.add_cookie({"name": name, "value": value})
-                except WebDriverException:
+                except Exception:  # noqa: BLE001
                     pass
-        except WebDriverException:
+        except Exception:  # noqa: BLE001
             pass
 
     def acquire(self, seed_url: Optional[str] = None):
@@ -126,7 +151,7 @@ class DriverPool:
             for driver in self._all_drivers:
                 try:
                     driver.quit()
-                except WebDriverException:
+                except Exception:  # noqa: BLE001
                     pass
             self._all_drivers.clear()
 
@@ -175,51 +200,90 @@ class BrowserConfirmationEngine:
         stop_on_first_confirmed: bool = False,
         max_confirmed: Optional[int] = None,
         on_finding: Optional[callable] = None,
+        proxy: Optional[str] = None,
+        stop_target_on_confirm: bool = False,
+        rate_limiter=None,
+        safety_budget=None,
+        circuit_breaker=None,
+        checkpoint_store=None,
+        jsonl_writer=None,
+        audit_logger=None,
+        tui=None,
     ):
         self.threads = max(1, threads)
         self.dialog_timeout = dialog_timeout
         self.logger = logger
-        self.driver_pool = DriverPool(logger, cookies=cookies, insecure=insecure)
+        self._cookies = cookies or {}
+        self._insecure = insecure
+        self._proxy = proxy
+        self.driver_pool = DriverPool(logger, cookies=cookies, insecure=insecure, proxy=proxy)
         self.probe_sinks = probe_sinks
         self.verbose = verbose
         self.findings: list[Finding] = []
         self._lock = threading.Lock()
         self.stats = ScanStats()
-        # Additive, opt-in, default-off: none of these change detection
-        # semantics for any caller that doesn't explicitly set them.
-        # `max_confirmed` is the general form (stop once N confirmed XSS have
-        # been found); `stop_on_first_confirmed=True` is a convenience alias
-        # for max_confirmed=1 when max_confirmed isn't explicitly given.
         if max_confirmed is None and stop_on_first_confirmed:
             max_confirmed = 1
         self.max_confirmed = max_confirmed
         self.stop_on_first_confirmed = stop_on_first_confirmed or (max_confirmed is not None)
+        self.stop_target_on_confirm = stop_target_on_confirm
+        self._stopped_targets: set[str] = set()
         self._confirmed_count = 0
         self._stop_event = threading.Event()
-        self.on_finding = on_finding  # optional callback(Finding) for live terminal/UI feedback
+        self.on_finding = on_finding
+        self.rate_limiter = rate_limiter
+        self.safety_budget = safety_budget
+        self.circuit_breaker = circuit_breaker
+        self.checkpoint_store = checkpoint_store
+        self.jsonl_writer = jsonl_writer
+        self.audit_logger = audit_logger
+        self.tui = tui
+
+    def _task_key(self, task: Task) -> str:
+        return f"{task.point.base_url}|{task.point.location}|{task.point.param}|{task.payload}"
 
     def confirm_one(self, task: Task) -> None:
         """Original per-payload confirmation logic (v1 _check_injection),
-        operating on a single pre-built injected URL."""
+        with opt-in v8.0.0 safety/resume/audit guards."""
         if self.stop_on_first_confirmed and self._stop_event.is_set():
-            # The confirmed-count threshold was already reached -- skip remaining
-            # queued tasks without touching the browser. Opt-in only.
+            return
+        if self.stop_target_on_confirm:
+            with self._lock:
+                if task.point.base_url in self._stopped_targets:
+                    return
+
+        task_key = self._task_key(task)
+        if self.checkpoint_store is not None and self.checkpoint_store.is_done(task_key):
             return
 
         injected_url = task.point.render(task.payload)
 
+        if self.circuit_breaker is not None and not self.circuit_breaker.allow(injected_url):
+            self.logger.debug(f"[!] Circuit breaker open for {task.point.base_url}; skipping.")
+            return
+        if self.safety_budget is not None:
+            ok, reason = self.safety_budget.allow_request()
+            if not ok:
+                self.logger.warning(f"[!] Safety budget reached ({reason}); halting scan.")
+                self._stop_event.set()
+                return
+        if self.rate_limiter is not None and not self.rate_limiter.wait(self._stop_event):
+            return
+
         try:
             driver = self.driver_pool.acquire(seed_url=injected_url)
-        except Exception as exc:  # noqa: BLE001 - driver/webdriver-manager failure, e.g. no
-            # Chrome binary, no network to fetch chromedriver, permission errors, etc.
-            # This is NOT "payload tried, not vulnerable" -- it's "payload never tested".
-            # Must be visible in reports, not silently swallowed into total_errors with
-            # no corresponding Finding (that was the exact bug this comment replaces).
+        except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self.stats.total_errors += 1
+            if self.safety_budget is not None:
+                self.safety_budget.record_error()
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_failure(injected_url)
             self.logger.error(f"[!] Could not acquire browser driver for {injected_url}: {exc}")
             self._record(FindingKind.ERROR, task, injected_url, detail=f"driver acquisition failed: {exc}")
             return
+
+        _, TimeoutException, UnexpectedAlertPresentException, WebDriverException, _, _, EC, WebDriverWait, _ = _load_selenium()
 
         try:
             try:
@@ -231,37 +295,45 @@ class BrowserConfirmationEngine:
                     alert = WebDriverWait(driver, self.dialog_timeout).until(EC.alert_is_present())
                     dialog_text = alert.text
                     alert.accept()
-                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text)
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_success(injected_url)
+                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
                     return
                 except TimeoutException:
-                    pass  # No dialog within timeout -- original behavior: fall through, not an error.
+                    pass
 
             except UnexpectedAlertPresentException:
-                # A dialog fired during navigation itself; original v1 treats this as a hit too.
                 try:
                     alert = driver.switch_to.alert
                     dialog_text = alert.text
                     alert.accept()
-                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text)
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_success(injected_url)
+                    self._record(FindingKind.CONFIRMED_XSS, task, injected_url, dialog_text=dialog_text, task_key=task_key)
                     return
                 except WebDriverException:
                     pass
             except WebDriverException as exc:
-                # v1 counted this as total_errors and moved on. v2 additionally
-                # records an explicit ERROR finding so it is visible in reports
-                # and never conflated with "payload tried, not vulnerable".
                 with self._lock:
                     self.stats.total_errors += 1
+                if self.safety_budget is not None:
+                    self.safety_budget.record_error()
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.record_failure(injected_url)
                 self.logger.debug(f"[!] WebDriver error on {injected_url}: {exc}")
-                self._record(FindingKind.ERROR, task, injected_url, detail=str(exc))
+                self._record(FindingKind.ERROR, task, injected_url, detail=str(exc), task_key=task_key)
                 return
 
-            # No dialog fired -- original v1 behavior stops here (logs "not vulnerable" in
-            # verbose mode). v2 additionally runs a static sink check as an UNCONFIRMED lead.
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_success(injected_url)
             if self.probe_sinks:
                 self._probe_sinks(driver, task, injected_url)
             elif self.verbose:
                 self.logger.debug(f"[-] Not vulnerable {injected_url}")
+            if self.checkpoint_store is not None:
+                self.checkpoint_store.mark_done(task_key)
+            if self.tui is not None:
+                self.tui.update(None)
 
         finally:
             self.driver_pool.release(driver)
@@ -269,7 +341,7 @@ class BrowserConfirmationEngine:
     def _probe_sinks(self, driver, task: Task, injected_url: str) -> None:
         try:
             source = driver.execute_script("return document.documentElement.outerHTML;")
-        except WebDriverException:
+        except Exception:  # noqa: BLE001
             return
         for hit in find_reachable_sinks(source, task.payload):
             self._record(
@@ -277,7 +349,15 @@ class BrowserConfirmationEngine:
                 detail=f"{hit.sink} :: {hit.snippet}",
             )
 
-    def _record(self, kind: FindingKind, task: Task, injected_url: str, dialog_text: str = "", detail: str = "") -> None:
+    def _record(
+        self,
+        kind: FindingKind,
+        task: Task,
+        injected_url: str,
+        dialog_text: str = "",
+        detail: str = "",
+        task_key: Optional[str] = None,
+    ) -> None:
         finding = Finding(
             kind=kind,
             target_url=task.point.base_url,
@@ -290,16 +370,47 @@ class BrowserConfirmationEngine:
         with self._lock:
             self.findings.append(finding)
 
+        if self.jsonl_writer is not None:
+            try:
+                self.jsonl_writer.write(finding)
+            except OSError:
+                pass
+        if self.audit_logger is not None:
+            try:
+                self.audit_logger.record("finding", {
+                    "kind": kind.value, "target": task.point.base_url, "context": task.context,
+                })
+            except OSError:
+                pass
+        if self.checkpoint_store is not None and task_key is not None:
+            try:
+                self.checkpoint_store.mark_done(task_key, {
+                    "kind": kind.value,
+                    "target_url": task.point.base_url,
+                    "payload": task.payload,
+                    "injected_url": injected_url,
+                    "context": task.context,
+                    "dialog_text": dialog_text,
+                    "detail": detail,
+                    "timestamp": finding.timestamp,
+                })
+            except OSError:
+                pass
+        if self.tui is not None:
+            self.tui.update(kind.value)
+
         if self.on_finding is not None:
             try:
                 self.on_finding(finding)
-            except Exception:  # noqa: BLE001 - a UI callback must never break the scan
+            except Exception:  # noqa: BLE001
                 pass
 
         if kind == FindingKind.CONFIRMED_XSS:
             with self._lock:
                 self._confirmed_count += 1
                 count = self._confirmed_count
+                if self.stop_target_on_confirm:
+                    self._stopped_targets.add(task.point.base_url)
             self.logger.info(f"[+] CONFIRMED [{task.context}] {injected_url} (dialog: {dialog_text!r})")
             if self.max_confirmed is not None and count >= self.max_confirmed:
                 self.logger.info(f"[i] Reached {count}/{self.max_confirmed} confirmed XSS -- stopping scan.")
@@ -310,9 +421,6 @@ class BrowserConfirmationEngine:
             self.logger.debug(f"[!] ERROR {injected_url} :: {detail}")
 
     def run(self, tasks: list[Task]) -> None:
-        """Same ThreadPoolExecutor pattern as v1 XSSScanner.run(): one
-        submitted future per task, driver pool shared and reused, one
-        worker's WebDriverException does not cancel or block the others."""
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         self.stats.start_time = time.time()
@@ -324,17 +432,19 @@ class BrowserConfirmationEngine:
                 for future in as_completed(futures):
                     try:
                         future.result()
-                    except Exception as exc:  # noqa: BLE001 - one worker's crash must not kill the scan
+                    except Exception as exc:  # noqa: BLE001
                         with self._lock:
                             self.stats.total_errors += 1
                         self.logger.debug(f"[!] Worker error: {exc}")
-                    if self.stop_on_first_confirmed and self._stop_event.is_set():
+                    if (self.stop_on_first_confirmed or self.safety_budget is not None) and self._stop_event.is_set():
                         cancelled = sum(1 for f in futures if f.cancel())
                         if cancelled:
-                            self.logger.info(f"[i] Stop-on-first-confirmed: cancelled {cancelled} pending task(s).")
+                            self.logger.info(f"[i] Stop condition reached: cancelled {cancelled} pending task(s).")
                         break
         finally:
             self.stats.end_time = time.time()
+            if self.tui is not None:
+                self.tui.finish()
             self.driver_pool.shutdown()
 
     def run_blind_injection(self, points: list[ParamPoint], blind_payloads: list[str], logger: logging.Logger) -> int:
@@ -342,14 +452,37 @@ class BrowserConfirmationEngine:
 
         sent = 0
         session = requests.Session()
+        session.verify = not self._insecure
+        if self._proxy:
+            session.proxies.update({"http": self._proxy, "https": self._proxy})
+        if self._cookies:
+            session.cookies.update(self._cookies)
+
         for point in points:
             for payload in blind_payloads:
+                if self._stop_event.is_set():
+                    break
                 url = point.render(payload)
+                if self.circuit_breaker is not None and not self.circuit_breaker.allow(url):
+                    continue
+                if self.safety_budget is not None:
+                    ok, reason = self.safety_budget.allow_request()
+                    if not ok:
+                        logger.warning(f"[!] Blind XSS safety budget reached ({reason}).")
+                        return sent
+                if self.rate_limiter is not None and not self.rate_limiter.wait(self._stop_event):
+                    return sent
                 try:
                     session.get(url, timeout=8)
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_success(url)
                     self._record(FindingKind.BLIND_INJECTION, Task(point, payload, "blind"), url)
                     sent += 1
                 except requests.RequestException as exc:
+                    if self.safety_budget is not None:
+                        self.safety_budget.record_error()
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_failure(url)
                     logger.debug(f"[blind] request failed for {url}: {exc}")
         logger.info(
             f"[i] Blind XSS: injected {sent} payload/point combination(s). "
